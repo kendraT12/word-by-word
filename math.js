@@ -66,7 +66,7 @@ function drainingBar(ms) {
  * An untimed ask never returns "slow".
  */
 export function askFact(key, opts = {}) {
-  const { timed = true, limitMs = factMs(), feedback = true, note = "" } = opts;
+  const { timed = true, limitMs = factMs(), feedback = true, note = "", allowStop = false } = opts;
   const parts = MC.partsOf(key);
   const want = MC.answerOf(key);
 
@@ -112,6 +112,9 @@ export function askFact(key, opts = {}) {
         message ? p("center", message) : null,
         controls ? el("div", { class: "row", style: "justify-content:center" }, controls) : pad(),
         !controls && offerHelp ? btn("I do not know this one", () => showMe(), "quiet") : null,
+        // A grown-up's way out of the first-day check. Resolves "stop", which the check
+        // reads as "place her from what she has answered so far".
+        allowStop ? btn("Stop for now", () => { if (!done) finish("stop", null); }, "quiet") : null,
       ]);
       if (barNode && barNode.start) barNode.start();
     }

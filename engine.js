@@ -22,87 +22,129 @@ export function daysBetween(a, b) {
 
 // ---------- Word state ----------
 
-export const INTERVALS = [1, 3, 7, 14, 30];
 const STEPS_OF_ROUTINE = ["say", "spell", "mean", "story"];
 
-function intervalFor(lvl) {
-  return INTERVALS[Math.min(lvl - 1, INTERVALS.length - 1)];
+const FRESH = { status: "new", firstTry: false, lastLesson: 0, helps: 0, seen: 0, lastSeen: null };
+
+/** Her words as they were saved before one-word-one-go, brought over.
+ *
+ *  The old shape carried a review ladder (`lvl`, `due`) and a `slow` flag. The flag is the
+ *  one that mattered: a word she could read but sounded out was marked `slow`, and a slow
+ *  word was never taught again — only drilled for speed. Her lesson had been serving the
+ *  same handful of words since about day four because of it.
+ *
+ *  So a slow word becomes plainly `practicing`: due to be taught, which is the unlock. A
+ *  learned word stays learned and is credited as a first-try read, because under the old
+ *  rules that is the only way it could have got there.
+ *
+ *  Idempotent, because boot may run it twice. */
+export function migrateWords(words) {
+  const keep = { learned: 1, placed: 1, new: 1 };
+  const out = {};
+  for (const w of Object.keys(words || {})) {
+    const s = words[w] || {};
+    const status = keep[s.status] ? s.status : "practicing";
+    out[w] = {
+      status,
+      firstTry: status === "learned" ? (s.firstTry === undefined ? true : !!s.firstTry) : false,
+      lastLesson: s.lastLesson || 0,
+      seen: s.seen || 0,
+      helps: s.helps || 0,
+      lastSeen: s.lastSeen || null,
+    };
+  }
+  return out;
 }
 
-const FRESH = { status: "new", lvl: 0, due: null, helps: 0, seen: 0, lastSeen: null, slow: false };
-
-/** After the four-step routine.
- *  Learned means she read the word whole, with no help. A word she had to sound out first
- *  is not learned: it goes to fast practice (`slow`), where only her speed needs work.
- *
- *  `steps` names the four steps and `firstTry` the one that must be read whole, so the
- *  maths routine (tried, family, why, problem) uses the same rule as the reading one. */
-export function applyRoutine(state, result, today, steps = STEPS_OF_ROUTINE, firstTry = "say") {
-  const prev = state || FRESH;
-  const helped = steps.filter((k) => result[k] === "help").length;
-  const base = { helps: (prev.helps || 0) + helped, seen: (prev.seen || 0) + 1, lastSeen: today };
-  if (helped === 0 && result[firstTry] === "ok") {
-    return { ...base, status: "learned", lvl: 1, due: addDays(today, intervalFor(1)), slow: false };
+/** The lesson counters the cooldown counts in. Seeded from the days she has already
+ *  practised, so nothing she has learned is held back by a cooldown it never had. */
+export function migrateProfile(profile, days) {
+  if (!profile) return profile;
+  const out = { ...profile };
+  const log = days || {};
+  const keys = Object.keys(log);
+  if (out.lessons === undefined) {
+    out.lessons = keys.filter((k) => ((log[k].practiced || []).length || log[k].minutes)).length;
   }
-  // Sounding it out is not a mistake, so it never counts as needing help.
-  return { ...base, status: "practicing", lvl: 0, due: addDays(today, 1), slow: helped === 0 && result[firstTry] === "slow" };
+  if (out.mathLessons === undefined) {
+    out.mathLessons = keys.filter((k) => (log[k].mathMinutes || log[k].mathAnswered)).length;
+  }
+  return out;
+}
+
+/** One answer, one rule: she read the word whole, with no help.
+ *
+ *  That is the only thing that finishes a word. Sounding it out is not a mistake and never
+ *  counts as needing help — it just means the word is not finished yet, so it goes to the
+ *  back of today's lesson and gets asked again before she leaves.
+ *
+ *  `steps` names the steps of the routine and `firstTryStep` the one that must be read
+ *  whole, so the maths routine (tried, family, why, problem) uses the same rule as the
+ *  reading one. */
+const helpsIn = (result, steps) => steps.filter((k) => result[k] === "help").length;
+const readWhole = (result, steps, firstTryStep) =>
+  helpsIn(result, steps) === 0 && result[firstTryStep] === "ok";
+
+/** Every rule below writes the same six fields and nothing else, so no record carries a
+ *  leftover from the review ladder that used to live here. */
+function touched(prev, today, lessonNo, extraHelps) {
+  const p = prev || FRESH;
+  return {
+    helps: (p.helps || 0) + extraHelps,
+    seen: (p.seen || 0) + 1,
+    lastSeen: today,
+    lastLesson: lessonNo,
+  };
+}
+
+/** Her first go at a word in this lesson. */
+export function applyRoutine(prev, result, today, lessonNo, steps = STEPS_OF_ROUTINE, firstTryStep = "say") {
+  const base = touched(prev, today, lessonNo, helpsIn(result, steps));
+  return readWhole(result, steps, firstTryStep)
+    ? { ...base, status: "learned", firstTry: true }
+    : { ...base, status: "practicing", firstTry: false };
+}
+
+/** Her second go, at the back of the same lesson. Reading it whole here finishes the word
+ *  — but not as a first try, which is the distinction the parent corner reports on. Still
+ *  stuck, and it carries into the next lesson to be taught again. */
+export function applyRetry(prev, result, today, lessonNo, steps = STEPS_OF_ROUTINE, firstTryStep = "say") {
+  const base = touched(prev, today, lessonNo, helpsIn(result, steps));
+  return readWhole(result, steps, firstTryStep)
+    ? { ...base, status: "learned", firstTry: false }
+    : { ...base, status: "practicing", firstTry: false };
 }
 
 /** quality: "ok" read whole, "slow" sounded out first, "miss" could not read it. */
 const asQuality = (q) => (q === true ? "ok" : q === false ? "miss" : q);
 
-/** After a quick review (Say it + Spell it) of a learned word. */
-export function applyReview(state, quality, today) {
+/** The quick ask: just read it. This is the random pop-up round, and the maths Fast Facts.
+ *  Reading it keeps it finished and restarts its cooldown; anything else sends it back to
+ *  be taught, which is the whole reason the pop-ups exist. */
+export function applyQuick(prev, quality, today, lessonNo) {
   const q = asQuality(quality);
-  const base = { ...state, seen: (state.seen || 0) + 1, lastSeen: today };
-  if (q === "ok") {
-    const lvl = (state.lvl || 1) + 1;
-    return { ...base, status: "learned", lvl, due: addDays(today, intervalFor(lvl)), slow: false };
-  }
-  if (q === "slow") return { ...base, status: "practicing", lvl: 0, due: addDays(today, 1), slow: true };
-  return { ...base, status: "practicing", lvl: 0, due: addDays(today, 1), slow: false, helps: (state.helps || 0) + 1 };
+  const base = touched(prev, today, lessonNo, q === "miss" ? 1 : 0);
+  if (q !== "ok") return { ...base, status: "practicing", firstTry: false };
+  const wasFirstTry = prev && prev.firstTry !== undefined ? !!prev.firstTry : true;
+  return { ...base, status: "learned", firstTry: wasFirstTry };
 }
 
-/** After Fast Words: one word, read whole or sounded out. This is the path that
- *  turns "she can work it out" into "she just reads it". */
-export function applyFast(state, quality, today) {
-  const prev = state || FRESH;
-  const q = asQuality(quality);
-  const base = { ...prev, seen: (prev.seen || 0) + 1, lastSeen: today };
-  if (q === "ok") {
-    const lvl = prev.status === "learned" ? (prev.lvl || 1) + 1 : 1;
-    return { ...base, status: "learned", lvl, due: addDays(today, intervalFor(lvl)), slow: false };
-  }
-  if (q === "slow") return { ...base, status: "practicing", lvl: 0, due: addDays(today, 1), slow: true };
-  return { ...base, status: "practicing", lvl: 0, due: addDays(today, 1), slow: false, helps: (prev.helps || 0) + 1 };
-}
-
-/** Words she can read but still has to sound out first. */
-export function slowWords(words) {
-  return Object.keys(words)
-    .filter((w) => words[w].status === "practicing" && words[w].slow)
-    .sort((a, b) => {
-      const sa = words[a].lastSeen || "", sb = words[b].lastSeen || "";
-      return sa !== sb ? (sa < sb ? -1 : 1) : a < b ? -1 : 1;
-    });
-}
-
-/** The number that matters: how many she reads whole versus how many she works out. */
+/** The two numbers her mother asks for, kept apart.
+ *
+ *  `instant` is the one that matters: words she read whole on her first go, knowing them
+ *  cold. `secondGo` is words she finished, but only after coming round again — read, not
+ *  yet known. `practising` is what is still waiting to be taught.
+ *
+ *  Scheduling stopped caring about the difference, on purpose. Reporting never will. */
 export function fluencyCounts(words) {
-  let instant = 0, slow = 0;
-  for (const w of Object.keys(words)) {
-    if (words[w].status === "learned") instant++;
-    else if (words[w].status === "practicing" && words[w].slow) slow++;
+  let instant = 0, secondGo = 0, practising = 0;
+  for (const w of Object.keys(words || {})) {
+    const s = words[w];
+    if (!s) continue;
+    if (s.status === "learned") { if (s.firstTry) instant++; else secondGo++; }
+    else if (s.status === "practicing") practising++;
   }
-  return { instant, slow };
-}
-
-/** Learned words whose review is due, oldest first, capped so a lesson stays short. */
-export function dueReviews(words, today, cap = 8) {
-  return Object.keys(words)
-    .filter((w) => words[w].status === "learned" && words[w].due && words[w].due <= today)
-    .sort((a, b) => (words[a].due < words[b].due ? -1 : words[a].due > words[b].due ? 1 : a < b ? -1 : 1))
-    .slice(0, cap);
+  return { instant, secondGo, practising };
 }
 
 // ---------- Text helpers ----------
@@ -186,39 +228,95 @@ export function highlightParts(word, pats) {
   return out;
 }
 
+// ---------- Shuffling, and the random pop-up draw ----------
+
+/** A seeded shuffle: the same seed gives the same order, every time and everywhere. With
+ *  no seed it falls back to Math.random, which is what the answer-button shuffles want. */
+export function shuffle(list, seed = "") {
+  const out = list.slice();
+  let n = 0;
+  for (let i = 0; i < seed.length; i++) n = (n * 31 + seed.charCodeAt(i)) >>> 0;
+  const rnd = () => { n = (n * 1103515245 + 12345) >>> 0; return seed ? n / 4294967296 : Math.random(); };
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+/** How many words a lesson teaches, counting the ones carried over from last time first. */
+export const TAUGHT_PER_LESSON = 4;
+/** How many finished words pop up for a quick read. */
+export const POPUPS_PER_LESSON = 3;
+/** How many lessons must pass before a finished word is eligible to pop up again.
+ *
+ *  This is what makes "not back to back" a rule rather than a hope. It is counted in
+ *  lessons, not days, so two lessons in one day are two lessons and a weekend off costs
+ *  her nothing. */
+export const POPUP_COOLDOWN = 3;
+
+/** Finished words she has not met for POPUP_COOLDOWN lessons, drawn at random.
+ *
+ *  Random, not oldest-first: as the pool grows, any one word turns up less often by
+ *  itself, which is the point — the early words fade without anyone deciding they are
+ *  done. The pool is sorted before the shuffle so the draw depends on the seed alone and
+ *  not on the order her words happen to be stored in. */
+export function drawPopups(words, lessonNo, seed, n = POPUPS_PER_LESSON) {
+  const pool = Object.keys(words || {})
+    .filter((w) => {
+      const s = words[w];
+      return s && s.status === "learned" && (lessonNo - (s.lastLesson || 0)) >= POPUP_COOLDOWN;
+    })
+    .sort();
+  return shuffle(pool, String(seed || "")).slice(0, n);
+}
+
+/** Words waiting from last lesson, the longest unseen first. These are taught again. */
+export function carriedWords(words) {
+  return Object.keys(words || {})
+    .filter((w) => words[w] && words[w].status === "practicing")
+    .sort((a, b) => {
+      const sa = words[a].lastSeen || "", sb = words[b].lastSeen || "";
+      return sa !== sb ? (sa < sb ? -1 : 1) : a < b ? -1 : 1;
+    });
+}
+
 // ---------- Lesson builder ----------
 
 const statusOf = (words, w) => (words[w] && words[w].status) || "new";
-const isSlow = (words, w) => !!(words[w] && words[w].slow && words[w].status === "practicing");
+
+/** Still worth teaching: never met, or met and not finished.
+ *
+ *  This used to exclude a word she could read but sounded out, which is how her lesson
+ *  came to serve the same handful of words every day for weeks. Nothing is locked out of
+ *  teaching any more. */
 const isOpen = (words, w) => {
-  const s = statusOf(words, w);
-  return s === "new" || (s === "practicing" && !isSlow(words, w));
+  const st = statusOf(words, w);
+  return st === "new" || st === "practicing";
 };
 
-/** Entries still to be taught: practicing ones first (oldest seen first), then unseen in list order. */
+/** Entries she has never met, in list order.
+ *
+ *  Words she has met and not finished come back through `carriedWords`, which spans every
+ *  list she has touched, so nothing is ever served from two buckets at once. */
 function nextToTeach(entries, words, n) {
-  const open = entries.map((e) => e.w).filter((w) => isOpen(words, w));
-  const practicing = open
-    .filter((w) => statusOf(words, w) === "practicing")
-    .sort((a, b) => ((words[a].lastSeen || "") < (words[b].lastSeen || "") ? -1 : 1));
-  const unseen = open.filter((w) => statusOf(words, w) === "new");
-  return practicing.concat(unseen).slice(0, n);
+  if (n <= 0) return [];
+  return entries.map((e) => e.w).filter((w) => statusOf(words, w) === "new").slice(0, n);
 }
 
 const STEP_WORDS_PER_LESSON = 3;
 const PLACED_PER_LESSON = 3;
-const WARMUP_SIZE = 5;
 
-export function buildLesson({ profile, words, content, today }) {
+export function buildLesson({ profile, words, content, today, lessonNo = 0, seed = "" }) {
   const stepDef = content.STEPS[profile.step - 1];
   const stepEntries = stepDef.words;
 
-  let newWords = nextToTeach(stepEntries, words, STEP_WORDS_PER_LESSON);
-  if (newWords.length < STEP_WORDS_PER_LESSON) {
-    const earlier = content.STEPS.slice(0, profile.step - 1).flatMap((s) => s.words)
-      .filter((e) => statusOf(words, e.w) === "practicing");
-    newWords = newWords.concat(nextToTeach(earlier, words, STEP_WORDS_PER_LESSON - newWords.length));
-  }
+  // Words waiting from last lesson lead, because they are the ones she is closest to
+  // finishing. They never fill the whole budget: one slot is always kept for something
+  // new, so a backlog can never stall her the way it did before.
+  const carried = carriedWords(words).slice(0, TAUGHT_PER_LESSON - 1);
+  const room = Math.min(STEP_WORDS_PER_LESSON, TAUGHT_PER_LESSON - carried.length);
+  const newWords = nextToTeach(stepEntries, words, room);
 
   const fast = (profile.recentHelpFree || []).length === 3 && profile.recentHelpFree.every(Boolean);
   const sight = nextToTeach(content.SIGHT, words, 1);
@@ -227,22 +325,13 @@ export function buildLesson({ profile, words, content, today }) {
   const inOrder = content.STEPS.flatMap((s) => s.words).concat(content.SIGHT, content.EVERYDAY);
   const placed = inOrder.map((e) => e.w).filter((w) => statusOf(words, w) === "placed").slice(0, PLACED_PER_LESSON);
 
-  const reviews = dueReviews(words, today);
-
-  const busyToday = new Set([...newWords, ...placed, ...sight, ...everyday, ...reviews]);
-  const warmup = slowWords(words).filter((w) => !busyToday.has(w)).slice(0, WARMUP_SIZE);
-  const known = Object.keys(words)
-    .filter((w) => words[w].status === "learned" && !busyToday.has(w))
-    .sort((a, b) => ((words[a].lastSeen || "") > (words[b].lastSeen || "") ? -1 : 1));
-  for (const w of known) { if (warmup.length >= WARMUP_SIZE) break; warmup.push(w); }
-  for (const e of stepEntries) {
-    if (warmup.length >= WARMUP_SIZE) break;
-    if (!warmup.includes(e.w) && !busyToday.has(e.w)) warmup.push(e.w);
-  }
+  // Finished words, drawn at random, never one she is already meeting today.
+  const busy = new Set([...carried, ...newWords, ...placed, ...sight, ...everyday]);
+  const popups = drawPopups(words, lessonNo, seed).filter((w) => !busy.has(w));
 
   const introduced = profile.introduced || [];
   const byWord = Object.fromEntries(stepEntries.map((e) => [e.w, e]));
-  const firstUntaught = newWords.map((w) => byWord[w]).find((e) => e && e.pat && !introduced.includes(e.pat));
+  const firstUntaught = newWords.concat(carried).map((w) => byWord[w]).find((e) => e && e.pat && !introduced.includes(e.pat));
   const introPattern = firstUntaught ? firstUntaught.pat : null;
   let introWords = [];
   if (introPattern) {
@@ -251,7 +340,7 @@ export function buildLesson({ profile, words, content, today }) {
     if (!introWords.length) introWords = samePat.slice(0, 4);
   }
 
-  return { step: profile.step, warmup, introPattern, introWords, newWords, placed, sight, everyday, reviews };
+  return { step: profile.step, carried, newWords, placed, sight, everyday, popups, introPattern, introWords };
 }
 
 // ---------- Progression ----------
@@ -280,8 +369,12 @@ export const MAX_PLACEMENT_STEP = 10;
 export function placementStep(stepScores, top = MAX_PLACEMENT_STEP) {
   const cap = Math.min(top, MAX_PLACEMENT_STEP);
   const ids = Object.keys(stepScores).map(Number).sort((a, b) => a - b);
+  // A check stopped before she read anything tells us nothing, so it starts her at the
+  // beginning. Guessing high here would drop a first-grader into 2nd-grade words.
+  if (!ids.length) return 1;
   for (const id of ids) if (stepScores[id].filter((x) => !x).length >= 2) return Math.min(id, cap);
-  return cap;
+  // She passed every step she was asked, so she starts on the one after it.
+  return Math.min(ids[ids.length - 1] + 1, cap);
 }
 
 // ---------- Parent insights ----------
@@ -384,8 +477,8 @@ export function matchReadAlong(storyWords, heardTokens, homophones = {}) {
 /** A short note a grown-up can send themselves: where she is, in plain words. */
 export function progressSummary({ profile, words, facts = {}, days, content, today }) {
   const practised = Object.keys(days).filter((k) => (days[k].practiced || []).length || days[k].minutes).sort();
-  const { instant, slow } = fluencyCounts(words);
-  const sounding = slowWords(words);
+  const { instant, secondGo, practising } = fluencyCounts(words);
+  const waiting = carriedWords(words);
   const progress = stepProgress(profile.step, words, content);
   const stepDef = content.STEPS[profile.step - 1];
   const lastRead = practised.filter((d) => (days[d].storyWpm || []).some((n) => n > 0)).pop();
@@ -395,8 +488,9 @@ export function progressSummary({ profile, words, facts = {}, days, content, tod
     profile.name + "'s reading — " + today,
     practised.length + (practised.length === 1 ? " day practiced" : " days practiced")
       + ", " + streak(practised, today) + " in a row",
-    "Reads whole: " + instant,
-    "Still sounds out: " + slow + (sounding.length ? " (" + sounding.slice(0, 6).join(", ") + ")" : ""),
+    "Knew cold, first go: " + instant,
+    "Got it on a second go: " + secondGo,
+    "Still being taught: " + practising + (waiting.length ? " (" + waiting.slice(0, 6).join(", ") + ")" : ""),
     "Step " + profile.step + ": " + stepDef.name + " (" + progress.learned + " of " + progress.total + ")",
   ];
   if (lastRead) lines.push("Story speed: " + days[lastRead].storyWpm[0] + " then " + days[lastRead].storyWpm[1] + " words a minute");
@@ -408,7 +502,8 @@ export function progressSummary({ profile, words, facts = {}, days, content, tod
     const speed = answerSpeed(days);
     lines.push("", "Maths — level " + (profile.mathLevel || 1));
     lines.push("Knows cold: " + f.instant);
-    lines.push("Still counts: " + f.slow);
+    lines.push("Got it on a second go: " + f.secondGo);
+    lines.push("Still being taught: " + f.practising);
     if (speed && speed.direction !== "new") {
       lines.push("Time to answer: " + (speed.now / 1000).toFixed(1) + "s, was " + (speed.before / 1000).toFixed(1) + "s");
     }
@@ -422,8 +517,8 @@ export function progressSummary({ profile, words, facts = {}, days, content, tod
 
 // ---------- Maths: scheduling facts, and building a maths lesson ----------
 //
-// A fact keys as "3+4" or "7-3", so everything above — applyFast, applyReview,
-// dueReviews, slowWords, fluencyCounts — stores facts beside words untouched.
+// A fact keys as "3+4" or "7-3", so everything above — applyRoutine, applyRetry,
+// applyQuick, fluencyCounts — stores facts beside words untouched.
 // `content` here is the maths content module: LEVELS, familyOf, keysOfLevel, levelById.
 
 export const FAMILIES_PER_LESSON = 2;
@@ -436,8 +531,9 @@ export const MAX_PLACEMENT_LEVEL = 5;
 export function mathPlacementLevel(levelScores, top = MAX_PLACEMENT_LEVEL) {
   const cap = Math.min(top, MAX_PLACEMENT_LEVEL);
   const ids = Object.keys(levelScores).map(Number).sort((a, b) => a - b);
+  if (!ids.length) return 1;
   for (const id of ids) if (levelScores[id].filter((x) => !x).length >= 2) return Math.min(id, cap);
-  return cap;
+  return Math.min(ids[ids.length - 1] + 1, cap);
 }
 
 const famKeys = (fam, content) => content.familyOf(fam[0], fam[1]);
@@ -470,7 +566,7 @@ function nextFamilies(families, facts, content, n) {
   return started.concat(fresh).slice(0, n);
 }
 
-export function buildMathLesson({ profile, facts, content, today }) {
+export function buildMathLesson({ profile, facts, content, today, lessonNo = 0, seed = "" }) {
   const levelId = Math.min(Math.max(1, profile.mathLevel || 1), content.LEVELS.length);
   const level = content.levelById(levelId);
 
@@ -487,21 +583,20 @@ export function buildMathLesson({ profile, facts, content, today }) {
     );
   }
 
-  const reviews = dueReviews(facts, today);
-  const busy = new Set(newFamilies.flatMap((f) => famKeys(f, content)).concat(reviews));
+  const busy = new Set(newFamilies.flatMap((f) => famKeys(f, content)));
 
-  // Fast Facts: the ones she can work out lead, because speed is all they need, then
-  // the ones she knows, to keep them. Only facts she has MET go here. The reading side
-  // pads its warmup with untaught words, which works because the same words are then
-  // taught in the lesson; here the facts taught today are different ones, so padding
+  // Facts she has met and not finished, whose family is not being taught today. They have
+  // had the explanation already, so what they need is the asking. Only facts she has MET
+  // go here: the reading side can pad with untaught words because the same words are then
+  // taught in the lesson, but here the facts taught today are different ones, so padding
   // would open her lesson with a run of facts she cannot do and is not about to learn.
-  const warmup = slowWords(facts).filter((k) => !busy.has(k)).slice(0, FAST_FACTS_SIZE);
-  const known = Object.keys(facts)
-    .filter((k) => facts[k].status === "learned" && !busy.has(k) && !warmup.includes(k))
-    .sort((a, b) => ((facts[a].lastSeen || "") > (facts[b].lastSeen || "") ? -1 : 1));
-  for (const k of known) { if (warmup.length >= FAST_FACTS_SIZE) break; warmup.push(k); }
+  const carried = carriedWords(facts).filter((k) => !busy.has(k)).slice(0, FAST_FACTS_SIZE);
+  for (const k of carried) busy.add(k);
 
-  return { level: levelId, warmup, newFamilies, reviews };
+  // Finished facts, drawn at random once their cooldown has passed.
+  const popups = drawPopups(facts, lessonNo, seed).filter((k) => !busy.has(k));
+
+  return { level: levelId, carried, newFamilies, popups };
 }
 
 /** How far through a level she is.

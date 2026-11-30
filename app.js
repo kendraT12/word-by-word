@@ -292,9 +292,9 @@ screen("parent", () => {
   const wpmDays = days.filter((d) => (state.days[d].storyWpm || []).some((n) => n > 0));
   const sounds = prof.placement && prof.placement.sounds;
   const fluency = E.fluencyCounts(state.words);
-  const soundingOut = E.slowWords(state.words);
+  const soundingOut = E.carriedWords(state.words);
   const mathFluency = E.fluencyCounts(state.facts);
-  const stillCounting = E.slowWords(state.facts);
+  const stillCounting = E.carriedWords(state.facts);
   const mathLevel = MC.levelById(prof.mathLevel || 1);
   const levelDone = E.levelProgress(mathLevel.id, state.facts, MC);
   const speed = E.answerSpeed(state.days);
@@ -328,13 +328,14 @@ screen("parent", () => {
     card([
       h(2, "Reading them whole"),
       p("tiny muted", "The number that matters. A word only counts as learned once she says it without sounding it out first."),
-      div("spread", [el("span", { text: "Reads right away" }), el("span", { class: "muted small nums", text: String(fluency.instant) })]),
-      bar(fluency.instant + fluency.slow ? fluency.instant / (fluency.instant + fluency.slow) : 0),
-      div("spread", [el("span", { text: "Still sounds out" }), el("span", { class: "muted small nums", text: String(fluency.slow) })]),
+      div("spread", [el("span", { text: "Knew it cold, first go" }), el("span", { class: "muted small nums", text: String(fluency.instant) })]),
+      bar(fluency.instant + fluency.secondGo ? fluency.instant / (fluency.instant + fluency.secondGo) : 0),
+      div("spread", [el("span", { text: "Got it on a second go" }), el("span", { class: "muted small nums", text: String(fluency.secondGo) })]),
+      div("spread", [el("span", { text: "Still being taught" }), el("span", { class: "muted small nums", text: String(fluency.practising) })]),
       soundingOut.length
         ? div("chips", soundingOut.slice(0, 20).map((w) => el("span", { class: "chip", text: w })))
-        : p("tiny muted", fluency.instant ? "Nothing waiting in Fast Words." : "Nothing here yet."),
-      p("tiny muted", "These come back as Fast Words at the start of each lesson, where she has about 3 seconds to say each one."),
+        : p("tiny muted", fluency.instant ? "Nothing waiting for next lesson." : "Nothing here yet."),
+      p("tiny muted", "A word she cannot read whole comes round again at the end of the same lesson, and carries into the next one only if it is still stuck."),
     ]),
 
     card([
@@ -394,9 +395,10 @@ screen("parent", () => {
       h(2, "Maths facts"),
       p("tiny muted", "The same rule as her reading: a fact counts only once she just knows it, not when she can work it out."),
       Object.keys(state.facts).length ? null : p("muted", "She has not started her maths yet."),
-      Object.keys(state.facts).length ? div("spread", [el("span", { text: "Knows right away" }), el("span", { class: "muted small nums", text: String(mathFluency.instant) })]) : null,
-      Object.keys(state.facts).length ? bar(mathFluency.instant + mathFluency.slow ? mathFluency.instant / (mathFluency.instant + mathFluency.slow) : 0) : null,
-      Object.keys(state.facts).length ? div("spread", [el("span", { text: "Still works them out" }), el("span", { class: "muted small nums", text: String(mathFluency.slow) })]) : null,
+      Object.keys(state.facts).length ? div("spread", [el("span", { text: "Knows it cold, first go" }), el("span", { class: "muted small nums", text: String(mathFluency.instant) })]) : null,
+      Object.keys(state.facts).length ? bar(mathFluency.instant + mathFluency.secondGo ? mathFluency.instant / (mathFluency.instant + mathFluency.secondGo) : 0) : null,
+      Object.keys(state.facts).length ? div("spread", [el("span", { text: "Got it on a second go" }), el("span", { class: "muted small nums", text: String(mathFluency.secondGo) })]) : null,
+      Object.keys(state.facts).length ? div("spread", [el("span", { text: "Still being taught" }), el("span", { class: "muted small nums", text: String(mathFluency.practising) })]) : null,
       stillCounting.length
         ? div("chips", stillCounting.slice(0, 20).map((k) => el("span", { class: "chip nums", text: prettyFact(k) })))
         : null,
@@ -494,6 +496,15 @@ async function applyCaps(caps) {
   state.words = Object.keys(loaded.words || {}).length ? loaded.words : state.words;
   state.facts = Object.keys(loaded.facts || {}).length ? loaded.facts : state.facts;
   state.days = Object.keys(loaded.days || {}).length ? loaded.days : state.days;
+
+  // Her words were saved under the old review ladder. Bring them over before any screen
+  // reads them, and write the new shape straight back, so this happens once and not again.
+  state.words = E.migrateWords(state.words);
+  state.facts = E.migrateWords(state.facts);
+  if (state.profile) state.profile = E.migrateProfile(state.profile, state.days);
+  if (state.profile || Object.keys(state.words).length || Object.keys(state.facts).length) {
+    await save({ profile: !!state.profile, words: true, facts: true }).catch(() => {});
+  }
   buildListener();
 }
 

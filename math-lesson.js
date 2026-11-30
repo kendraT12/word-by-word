@@ -25,11 +25,19 @@ screen("mathLesson", (params) => runMathLesson(params).catch(async (err) => {
 
 async function runMathLesson() {
   const prof = state.profile;
-  const plan = E.buildMathLesson({ profile: prof, facts: state.facts, content: MC, today: today() });
+  // A lesson, not a day, and saved before her first sum: it is what the pop-up cooldown
+  // counts in, and a lesson she walks out of still counted.
+  prof.mathLessons = (prof.mathLessons || 0) + 1;
+  await save({ profile: true });
+
+  const plan = E.buildMathLesson({
+    profile: prof, facts: state.facts, content: MC, today: today(),
+    lessonNo: prof.mathLessons, seed: today() + ":" + prof.mathLessons,
+  });
   const level = MC.levelById(plan.level);
   const startedAt = Date.now();
   const log = dayLog();
-  const lesson = { points: 0, learnedNow: [], helpedAnyStep: false, level: plan.level };
+  const lesson = { points: 0, knewNow: [], gotItNow: [], helpedAnyStep: false, level: plan.level };
   state.mathLesson = lesson;
 
   // Minutes are banked after every item, not at the end, so a lesson she walks away
@@ -58,7 +66,8 @@ async function runMathLesson() {
   const learnedCheck = (key, before) => {
     const now = state.facts[key];
     if (now && now.status === "learned" && (!before || before.status !== "learned")) {
-      lesson.learnedNow.push(key);
+      // Knew it cold, or got it on a second go: the screen tells her which.
+      (now.firstTry ? lesson.knewNow : lesson.gotItNow).push(key);
     }
   };
 
@@ -66,20 +75,30 @@ async function runMathLesson() {
   // items only, so the fact in hand is always finished.
   const outOfTime = () => E.sessionOver(startedAt, Date.now());
 
-  const total = plan.warmup.length + plan.newFamilies.length + plan.reviews.length;
+  // Facts she can already do, asked quickly: the ones carried from last lesson and the
+  // finished ones that popped up at random. Both need the asking, not the explaining.
+  const quick = plan.carried.concat(plan.popups);
+  const total = quick.length + plan.newFamilies.length;
   let at = 0;
   const step = () => { at++; setHeader("Maths " + at + " of " + total); };
 
-  // Fast Facts: the ones she can work out but still works out. Speed is all they need.
-  if (plan.warmup.length) await fastFactsIntro();
-  for (const key of plan.warmup) {
+  // The back of the lesson: a fact she could not answer in time waits here for one more
+  // go before she leaves, and carries into the next lesson only if it is still stuck.
+  const second = [];
+  const parkIfUnfinished = (key) => {
+    if (state.facts[key].status !== "learned") second.push(key);
+  };
+
+  if (quick.length) await fastFactsIntro();
+  for (const key of quick) {
     if (outOfTime()) break;
     step();
     const before = state.facts[key];
     const r = await askFact(key, { note: "Fast Facts" });
     if (r.startedMs) log.mathStartMs.push(r.startedMs);
-    state.facts[key] = E.applyFast(before, r.quality, today());
+    state.facts[key] = E.applyQuick(before, r.quality, today(), prof.mathLessons);
     learnedCheck(key, before);
+    parkIfUnfinished(key);
     await noteItem([r.quality]);
   }
 
@@ -95,25 +114,28 @@ async function runMathLesson() {
     if (result.triedMs) log.mathStartMs.push(result.triedMs);
     // Only the first fact was timed, so only the first fact can be one she KNOWS. The
     // rest of the family she filled in with the answer on the screen in front of her:
-    // right, but worked out, so they come back tomorrow in Fast Facts to be earned.
+    // right, but worked out, so they wait to be earned.
     const firstBefore = state.facts[keys[0]];
-    state.facts[keys[0]] = E.applyRoutine(firstBefore, result, today(), MATH_STEPS, "tried");
+    state.facts[keys[0]] = E.applyRoutine(firstBefore, result, today(), prof.mathLessons, MATH_STEPS, "tried");
     learnedCheck(keys[0], firstBefore);
+    parkIfUnfinished(keys[0]);
     for (const key of keys.slice(1)) {
       const before = state.facts[key];
-      state.facts[key] = E.applyFast(before, (result.familyBy || {})[key] === "ok" ? "slow" : "miss", today());
+      state.facts[key] = E.applyQuick(before, (result.familyBy || {})[key] === "ok" ? "slow" : "miss", today(), prof.mathLessons);
     }
     // The "why" step is reading, not answering, so it is not part of her maths trace.
     await noteItem(["tried", "family", "problem"].map((k) => result[k]));
   }
 
-  // Facts whose review has come round.
-  for (const key of plan.reviews) {
+  // One more go, at the end, while the fact is still fresh.
+  for (const key of second) {
     if (outOfTime()) break;
-    step();
-    const r = await askFact(key, { note: "Do you still know this one?" });
+    setHeader("One more go");
+    const before = state.facts[key];
+    const r = await askFact(key, { note: "One more go" });
     if (r.startedMs) log.mathStartMs.push(r.startedMs);
-    state.facts[key] = E.applyReview(state.facts[key], r.quality, today());
+    state.facts[key] = E.applyQuick(before, r.quality, today(), prof.mathLessons);
+    learnedCheck(key, before);
     await noteItem([r.quality]);
   }
 
@@ -159,7 +181,7 @@ function levelIdea(level, fam) {
 }
 
 screen("mathFinish", () => {
-  const lesson = state.mathLesson || { points: 0, learnedNow: [] };
+  const lesson = state.mathLesson || { points: 0, knewNow: [], gotItNow: [] };
   const log = dayLog();
   const known = E.fluencyCounts(state.facts);
   const run = E.streak(practiceDays("maths"), today());
@@ -171,14 +193,23 @@ screen("mathFinish", () => {
     card([
       h(1, "Great maths!"),
       p("center", "+" + lesson.points + " points"),
-      lesson.learnedNow.length
+      lesson.knewNow.length
         ? div("stack", [
             p("center muted", "You just knew these today:"),
-            div("chips", lesson.learnedNow.map((k) => el("span", { class: "chip nums", text: MC.prettyFact(k) }))),
+            div("chips", lesson.knewNow.map((k) => el("span", { class: "chip nums", text: MC.prettyFact(k) }))),
           ])
-        : p("center muted", "Those come back tomorrow as Fast Facts."),
+        : null,
+      lesson.gotItNow.length
+        ? div("stack", [
+            p("center muted", "And you got these on the second go:"),
+            div("chips", lesson.gotItNow.map((k) => el("span", { class: "chip nums", text: MC.prettyFact(k) }))),
+          ])
+        : null,
+      !lesson.knewNow.length && !lesson.gotItNow.length
+        ? p("center muted", "The ones you are still working on come back next time.")
+        : null,
       p("center", "You know " + known.instant + (known.instant === 1 ? " fact" : " facts") + " without working them out."),
-      known.slow ? p("center muted small", "And " + known.slow + " you can work out, which is most of the way there.") : null,
+      known.secondGo ? p("center muted small", "And " + known.secondGo + " you got on a second go, which is most of the way there.") : null,
       lesson.movedUp ? p("note center", "You are on to " + lesson.movedUp.name + " now.") : null,
     ]),
     card([
@@ -226,32 +257,14 @@ screen("mathCheckIntro", () => {
   ])]);
 });
 
-screen("mathCheck", async () => {
-  state.mathLesson = { check: true };
-  const groups = checkFacts();
-  const scores = {};
-  const total = groups.reduce((n, g) => n + g.keys.length, 0);
-  let at = 0;
+let mathCheckScores = null;
 
-  for (const group of groups) {
-    scores[group.level] = [];
-    for (const key of group.keys) {
-      at++;
-      setHeader("Sum " + at + " of " + total);
-      let r;
-      try { r = await askFact(key, { timed: false, feedback: false, note: "Do you know this one?" }); }
-      catch { r = { correct: false }; }
-      scores[group.level].push(!!r.correct);
-      // What she missed is where she starts, so it is seeded as practice, not as new.
-      // Running the check a second time never throws away a fact she has already earned.
-      if (!r.correct && !state.facts[key]) {
-        state.facts[key] = { status: "practicing", lvl: 0, due: today(), helps: 0, seen: 1, lastSeen: today(), slow: false };
-      }
-    }
-  }
-  setHeader("");
-
+/** Places her from whatever she has answered so far and marks the check done. Used at the
+ *  end, when a grown-up stops early, and when something goes wrong: a check that has
+ *  started is a check that finishes, never one she has to sit through twice. */
+async function finishMathCheck() {
   const prof = state.profile;
+  const scores = mathCheckScores || {};
   prof.mathLevel = E.mathPlacementLevel(scores);
   prof.mathCheckDone = true;
   prof.mathCheckScores = scores;
@@ -259,21 +272,70 @@ screen("mathCheck", async () => {
   // so the lesson never walks her through n+0 again, and they never count as known cold.
   for (const key of E.placedBelowLevel(prof.mathLevel, MC)) {
     if (!state.facts[key]) {
-      state.facts[key] = { status: "placed", lvl: 0, due: null, helps: 0, seen: 0, lastSeen: null, slow: false };
+      state.facts[key] = { status: "placed", firstTry: false, lastLesson: 0, helps: 0, seen: 0, lastSeen: null };
     }
   }
   state.mathLesson = null;
-  await save({ profile: true, facts: true }).catch(() => {});
+  await save({ profile: true, facts: true });
+}
 
+screen("mathCheck", () => runMathCheck().catch(async (err) => {
+  await finishMathCheck().catch(() => {});
+  setHeader("");
+  mount([card([
+    h(1, "That is enough for now"),
+    p("", "Something went wrong, but every sum she answered is saved."),
+    p("small muted", "She is starting on " + MC.levelById(state.profile.mathLevel).name + "."),
+    p("tiny muted", String((err && err.message) || err)),
+    el("div", { class: "row", style: "justify-content:center" }, [btn("Go home", () => show("home"), "primary big")]),
+  ])]);
+}));
+
+async function runMathCheck() {
+  state.mathLesson = { check: true };
+  const groups = checkFacts();
+  const scores = {};
+  mathCheckScores = scores;
+  const total = groups.reduce((n, g) => n + g.keys.length, 0);
+  let at = 0;
+  let stopping = false;
+
+  for (const group of groups) {
+    if (stopping) break;
+    scores[group.level] = [];
+    for (const key of group.keys) {
+      at++;
+      setHeader("Sum " + at + " of " + total);
+      let r;
+      try { r = await askFact(key, { timed: false, feedback: false, note: "Do you know this one?", allowStop: true }); }
+      catch { r = { correct: false }; }
+      if (r.quality === "stop") { stopping = true; break; }
+      scores[group.level].push(!!r.correct);
+      // What she missed is where she starts, so it is seeded as practice, not as new.
+      // Running the check a second time never throws away a fact she has already earned.
+      if (!r.correct && !state.facts[key]) {
+        state.facts[key] = { status: "practicing", firstTry: false, lastLesson: 0, helps: 0, seen: 1, lastSeen: today() };
+      }
+      // Written down as she answers, so stopping or closing the lid costs her nothing.
+      await save({ facts: true }).catch(() => {});
+    }
+    if (!scores[group.level].length) delete scores[group.level];
+  }
+  setHeader("");
+
+  await finishMathCheck();
+
+  const prof = state.profile;
   const level = MC.levelById(prof.mathLevel);
   say("All done. Thank you!");
   mount([card([
-    h(1, "All done!"),
+    h(1, stopping ? "That is enough for now" : "All done!"),
     p("", "You are starting on " + level.name + "."),
+    stopping ? p("small muted", "Every sum she answered is saved. She will never have to do this again.") : null,
     p("note", level.idea),
     el("div", { class: "row", style: "justify-content:center" }, [
       btn("Start my maths", () => show("mathLesson"), "primary big"),
       btn("Not now", () => show("home"), "quiet"),
     ]),
   ])]);
-});
+}

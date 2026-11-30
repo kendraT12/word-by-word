@@ -26,18 +26,20 @@ screen("lesson", (params) => runLesson(params).catch(async (err) => {
 
 async function runLesson() {
   const prof = state.profile;
-  const plan = E.buildLesson({ profile: prof, words: state.words, content: C, today: today() });
+  // A lesson, not a day: two lessons on one afternoon are two lessons, which is what the
+  // pop-up cooldown counts in. Saved before her first word, so a lesson she walks out of
+  // still counted.
+  prof.lessons = (prof.lessons || 0) + 1;
+  await save({ profile: true });
+
+  const plan = E.buildLesson({
+    profile: prof, words: state.words, content: C, today: today(),
+    lessonNo: prof.lessons, seed: today() + ":" + prof.lessons,
+  });
   const stepDef = C.STEPS[prof.step - 1];
   const startedAt = Date.now();
   const log = dayLog();
-  state.lesson = { plan, okSteps: 0, totalSteps: 0, learnedNow: [], helpedAnyStep: false };
-
-  const teach = plan.newWords.concat(plan.placed, plan.sight, plan.everyday).map(entryFor).filter(Boolean);
-  const reviews = plan.reviews.map(entryFor).filter(Boolean);
-  const warmups = plan.warmup.map(entryFor).filter(Boolean);
-  const total = warmups.length + teach.length + reviews.length;
-  let at = 0;
-  const step = () => { at++; setHeader("Word " + at + " of " + total); };
+  state.lesson = { plan, okSteps: 0, totalSteps: 0, knewNow: [], gotItNow: [], helpedAnyStep: false };
 
   const note = (result) => {
     // Only the four steps count. A result also carries her reading time, which is a
@@ -50,20 +52,43 @@ async function runLesson() {
     log.helps += steps.filter((r) => r === "help").length;
   };
 
-  // Fast Words: say it the moment you see it. This is what turns working a word
-  // out into simply reading it, so a word she sounds out comes back here tomorrow.
-  if (warmups.length) await fastWordsIntro();
-  for (const entry of warmups) {
+  /** Called straight after a word is written down, so the screen and the store agree. */
+  const settle = (word, before) => {
+    if (state.words[word].status === "learned" && (!before || before.status !== "learned")) {
+      // Knowing it cold and getting it on a second go are different things, and the
+      // screen says which. Only the first is "you just knew it".
+      (state.words[word].firstTry ? state.lesson.knewNow : state.lesson.gotItNow).push(word);
+      log.learned.push(word);
+    }
+    track(log, word);
+  };
+
+  // The back of the lesson. A word she could not read whole waits here and is asked once
+  // more before she leaves. Still stuck then, and it carries into the next lesson — which
+  // is the only way a word crosses from one day to the next now.
+  const second = [];
+  const parkIfUnfinished = (entry) => {
+    if (state.words[entry.w].status !== "learned") second.push(entry);
+  };
+
+  const quickItems = plan.popups.map(entryFor).filter(Boolean);
+  const teachItems = plan.carried.concat(plan.newWords, plan.placed, plan.sight, plan.everyday)
+    .map(entryFor).filter(Boolean);
+  const total = quickItems.length + teachItems.length;
+  let at = 0;
+  const step = () => { at++; setHeader("Word " + at + " of " + total); };
+
+  // Words she already knows, drawn at random. A different opening every day, and the way
+  // a word she is quietly losing gets caught before it is gone.
+  if (quickItems.length) await quickRoundIntro();
+  for (const entry of quickItems) {
     step();
     const result = await runWord(entry, { mode: "warmup", pats: patsFor(entry) });
     note(result);
     const before = state.words[entry.w];
-    state.words[entry.w] = E.applyFast(before, result.say, today());
-    if (state.words[entry.w].status === "learned" && (!before || before.status !== "learned")) {
-      state.lesson.learnedNow.push(entry.w);
-      log.learned.push(entry.w);
-    }
-    track(log, entry.w);
+    state.words[entry.w] = E.applyQuick(before, result.say, today(), prof.lessons);
+    settle(entry.w, before);
+    parkIfUnfinished(entry);
     await save({ words: true, day: true });
   }
 
@@ -74,27 +99,29 @@ async function runLesson() {
     await save({ profile: true });
   }
 
-  // New words, then the ones that are due again.
-  for (const entry of teach) {
+  // Words carried over from last lesson, then new ones. Both get the full routine: a word
+  // she has not finished has not been learned, so it is taught, never only drilled.
+  for (const entry of teachItems) {
     step();
     const result = await runWord(entry, { mode: "new", pats: patsFor(entry) });
     note(result);
     const before = state.words[entry.w];
-    state.words[entry.w] = E.applyRoutine(before, result, today());
-    if (state.words[entry.w].status === "learned" && (!before || before.status !== "learned")) {
-      state.lesson.learnedNow.push(entry.w);
-      log.learned.push(entry.w);
-    }
-    track(log, entry.w);
+    state.words[entry.w] = E.applyRoutine(before, result, today(), prof.lessons);
+    settle(entry.w, before);
+    parkIfUnfinished(entry);
     await save({ words: true, day: true });
   }
 
-  for (const entry of reviews) {
-    step();
+  // One more go, at the end, while the word is still fresh. Reading it whole here finishes
+  // it; it just does not count as having known it cold.
+  if (second.length) await secondGoIntro(second.length);
+  for (const entry of second) {
+    setHeader("One more go");
     const result = await runWord(entry, { mode: "review", pats: patsFor(entry) });
     note(result);
-    state.words[entry.w] = E.applyReview(state.words[entry.w], result.say === "ok" && result.spell === "ok", today());
-    track(log, entry.w);
+    const before = state.words[entry.w];
+    state.words[entry.w] = E.applyRetry(before, result, today(), prof.lessons, ["say", "spell"]);
+    settle(entry.w, before);
     await save({ words: true, day: true });
   }
 
@@ -107,12 +134,25 @@ async function runLesson() {
   show("finish");
 }
 
-function fastWordsIntro() {
+/** The pop-up round: words she has finished, come back at random. */
+function quickRoundIntro() {
   return new Promise((resolve) => {
     mount([card([
-      h(1, "Fast Words"),
-      p("center", "Say each word the moment you see it. Do not spell it out — just let it come."),
+      h(1, "Words you know"),
+      p("center", "Just read each one. No sounding out — these are yours now."),
       p("center muted", "Beat the little bar."),
+      el("div", { class: "row", style: "justify-content:center" }, [btn("I am ready", () => resolve(), "primary big")]),
+    ])]);
+  });
+}
+
+/** The back of the lesson, announced so she knows why a word has come round again. */
+function secondGoIntro(count) {
+  return new Promise((resolve) => {
+    mount([card([
+      h(1, "One more go"),
+      p("center", count === 1 ? "One word to try again, and then we are done." : count + " words to try again, and then we are done."),
+      p("center muted", "You have seen them all today. Read each one without stopping."),
       el("div", { class: "row", style: "justify-content:center" }, [btn("I am ready", () => resolve(), "primary big")]),
     ])]);
   });
@@ -251,7 +291,7 @@ function askStoryQuestion(question) {
 // ---------- Finishing ----------
 
 screen("finish", () => {
-  const lesson = state.lesson || { okSteps: 0, learnedNow: [] };
+  const lesson = state.lesson || { okSteps: 0, knewNow: [], gotItNow: [] };
   const log = dayLog();
   const learnedTotal = Object.keys(state.words).filter((w) => state.words[w].status === "learned").length;
   const run = E.streak(practiceDays(), today());
@@ -263,10 +303,16 @@ screen("finish", () => {
     card([
       h(1, "Great reading!"),
       p("center", "+" + lesson.okSteps + " points"),
-      lesson.learnedNow.length
-        ? div("stack", [p("center muted", "You read these straight off today:"), div("chips", lesson.learnedNow.map((w) => el("span", { class: "chip", text: w })))])
-        : p("center muted", "Those words come back tomorrow as Fast Words."),
-      p("center", "You read " + learnedTotal + (learnedTotal === 1 ? " word" : " words") + " without sounding them out."),
+      lesson.knewNow.length
+        ? div("stack", [p("center muted", "You read these straight off today:"), div("chips", lesson.knewNow.map((w) => el("span", { class: "chip", text: w })))])
+        : null,
+      lesson.gotItNow.length
+        ? div("stack", [p("center muted", "And you got these on the second go:"), div("chips", lesson.gotItNow.map((w) => el("span", { class: "chip", text: w })))])
+        : null,
+      !lesson.knewNow.length && !lesson.gotItNow.length
+        ? p("center muted", "The words you are still working on come back next time.")
+        : null,
+      p("center", "You can read " + learnedTotal + (learnedTotal === 1 ? " word" : " words") + " now."),
     ]),
     card([
       div("spread", [el("span", { text: "Today" }), el("span", { class: "muted nums", text: Math.round(log.minutes) + " of " + goal + " minutes" })]),
@@ -291,7 +337,7 @@ screen("collection", () => {
     .filter(([, list]) => list.length);
   const total = groups.reduce((n, [, list]) => n + list.length, 0);
 
-  const gettingThere = E.slowWords(state.words);
+  const gettingThere = E.carriedWords(state.words);
 
   mount([
     card([
@@ -325,14 +371,16 @@ screen("placementIntro", () => {
 });
 
 /** Resolves "ok" (read it whole), "slow" (worked it out first) or "miss". */
-function checkWord(word, grownup, label) {
+function checkWord(word, grownup, label, ctl = null) {
   return new Promise((resolve) => {
     let startedAt = Date.now();
+    if (ctl) ctl.cancel = () => resolve(STOP);
     const frame = (note, controls) => mount([card([
       p("small muted center", label),
       div("center", [wordEl(word, [], "word")]),
       note ? p("center", note) : null,
       el("div", { class: "stack" }, controls),
+      ctl ? btn("Stop for now", () => ctl.onStop(), "quiet") : null,
     ])]);
     const byClock = () => (Date.now() - startedAt > fluentMs() ? "slow" : "ok");
 
@@ -371,8 +419,9 @@ function checkWord(word, grownup, label) {
   });
 }
 
-function checkSound(item) {
+function checkSound(item, ctl = null) {
   return new Promise((resolve) => {
+    if (ctl) ctl.cancel = () => resolve(STOP);
     const where = item.where === "start" ? "start" : item.where === "end" ? "end" : "middle";
     const ask = "Which letter do you hear at the " + where + " of " + item.say + "?";
     const buttons = shuffle(item.choices, item.say).map((letter) => {
@@ -386,57 +435,37 @@ function checkSound(item) {
       el("p", { class: "reading center", text: ask.replace(item.say, "…") }),
       el("div", { class: "row", style: "justify-content:center" }, buttons),
       btn("Say it again", () => say(ask), "quiet"),
+      ctl ? btn("Stop for now", () => ctl.onStop(), "quiet") : null,
     ])]);
     say(ask);
   });
 }
 
-screen("placement", async ({ grownup }) => {
+/** What a question resolves to when a grown-up stops the check. */
+const STOP = "__stop__";
+
+screen("placement", ({ grownup }) => runPlacement(grownup).catch(async (err) => {
+  // A check that falls over is a check that is OVER. It used to leave a child in front of
+  // a frozen screen with nothing saved, and the whole thing would run again next time.
+  await finishPlacement().catch(() => {});
+  mount([card([
+    h(1, "That is enough for now"),
+    p("", "Something went wrong, but everything " + state.profile.name + " read is saved."),
+    p("small muted", "She is starting on step " + state.profile.step + ": " + C.STEPS[state.profile.step - 1].name + "."),
+    p("tiny muted", String((err && err.message) || err)),
+    el("div", { class: "row", style: "justify-content:center" }, [btn("Go home", () => show("home"), "primary big")]),
+  ])]);
+}));
+
+/** Places her from whatever she has answered so far and marks the check done.
+ *
+ *  Called at the end, when a grown-up stops early, and when something goes wrong. A check
+ *  stopped early is a finished check with a rougher starting point — never one she has to
+ *  sit through again. */
+let placementResults = null;
+async function finishPlacement() {
   const prof = state.profile;
-  const results = { sounds: { ok: 0, total: 0 }, stepScores: {}, sight: [], everyday: [] };
-
-  // 1. Letter sounds.
-  let wrongRun = 0;
-  for (const item of C.PLACEMENT_SOUNDS) {
-    const right = await checkSound(item);
-    results.sounds.total++;
-    if (right) { results.sounds.ok++; wrongRun = 0; } else if (++wrongRun >= 5) break;
-  }
-
-  // 2. Reading, four words per step, stopping once two steps in a row are too hard.
-  let hardSteps = 0;
-  for (const stepDef of C.STEPS) {
-    const sample = stepDef.words.slice(0, 4);
-    const howRead = [];
-    for (const entry of sample) howRead.push(await checkWord(entry.w, grownup, "Step " + stepDef.id));
-    const scores = howRead.map((r) => r !== "miss");
-    results.stepScores[stepDef.id] = scores;
-    sample.forEach((entry, i) => seedFromCheck(entry.w, howRead[i]));
-    if (scores.filter((x) => !x).length >= 2) { if (++hardSteps >= 2) break; } else hardSteps = 0;
-  }
-
-  // 3. Sight words.
-  wrongRun = 0;
-  for (const entry of C.SIGHT.slice(0, 10)) {
-    const how = await checkWord(entry.w, grownup, "Word you see a lot");
-    seedFromCheck(entry.w, how);
-    if (how !== "miss") { results.sight.push(entry.w); wrongRun = 0; }
-    else if (++wrongRun >= 3) break;
-  }
-
-  // 4. Everyday words.
-  const samples = [["color", 5], ["number", 5], ["day", 3], ["month", 4]];
-  for (const [cat, count] of samples) {
-    const list = C.EVERYDAY.filter((e) => e.cat === cat).slice(0, count);
-    wrongRun = 0;
-    for (const entry of list) {
-      const how = await checkWord(entry.w, grownup, C.CATEGORY_PHRASE[cat]);
-      seedFromCheck(entry.w, how);
-      if (how !== "miss") { results.everyday.push(entry.w); wrongRun = 0; }
-      else if (++wrongRun >= 3) break;
-    }
-  }
-
+  const results = placementResults || { sounds: { ok: 0, total: 0 }, stepScores: {}, sight: [], everyday: [] };
   prof.step = E.placementStep(results.stepScores, C.STEPS.length);
   prof.stepStartedDay = today();
   prof.placementDone = true;
@@ -444,17 +473,92 @@ screen("placement", async ({ grownup }) => {
   // Everything below her starting step comes back once, for the full four steps.
   C.STEPS.slice(0, prof.step - 1).forEach((s) => s.words.forEach((e) => seedPlaced(e.w)));
   await save({ profile: true, words: true });
+}
+
+async function runPlacement(grownup) {
+  const prof = state.profile;
+  const results = { sounds: { ok: 0, total: 0 }, stepScores: {}, sight: [], everyday: [] };
+  placementResults = results;
+
+  // One question is on screen at a time; `ctl.cancel` resolves whichever it is.
+  let stopping = false;
+  const ctl = { cancel: null, onStop: () => { stopping = true; if (ctl.cancel) ctl.cancel(); } };
+  // Her answers are written down as she gives them, so stopping, closing the lid or a
+  // crash can never cost her the reading she has already done.
+  const keep = () => save({ profile: true, words: true });
+
+  // 1. Letter sounds.
+  let wrongRun = 0;
+  for (const item of C.PLACEMENT_SOUNDS) {
+    const right = await checkSound(item, ctl);
+    if (right === STOP) break;
+    results.sounds.total++;
+    if (right) { results.sounds.ok++; wrongRun = 0; } else if (++wrongRun >= 5) break;
+    await keep();
+  }
+
+  // 2. Reading, four words per step, stopping once two steps in a row are too hard.
+  let hardSteps = 0;
+  for (const stepDef of C.STEPS) {
+    if (stopping) break;
+    const sample = stepDef.words.slice(0, 4);
+    const howRead = [];
+    for (const entry of sample) {
+      const how = await checkWord(entry.w, grownup, "Step " + stepDef.id, ctl);
+      if (how === STOP) break;
+      howRead.push(how);
+      seedFromCheck(entry.w, how);
+      await keep();
+    }
+    if (!howRead.length) break;
+    const scores = howRead.map((r) => r !== "miss");
+    results.stepScores[stepDef.id] = scores;
+    if (stopping) break;
+    if (scores.filter((x) => !x).length >= 2) { if (++hardSteps >= 2) break; } else hardSteps = 0;
+  }
+
+  // 3. Sight words.
+  wrongRun = 0;
+  for (const entry of C.SIGHT.slice(0, 10)) {
+    if (stopping) break;
+    const how = await checkWord(entry.w, grownup, "Word you see a lot", ctl);
+    if (how === STOP) break;
+    seedFromCheck(entry.w, how);
+    await keep();
+    if (how !== "miss") { results.sight.push(entry.w); wrongRun = 0; }
+    else if (++wrongRun >= 3) break;
+  }
+
+  // 4. Everyday words.
+  const samples = [["color", 5], ["number", 5], ["day", 3], ["month", 4]];
+  for (const [cat, count] of samples) {
+    if (stopping) break;
+    const list = C.EVERYDAY.filter((e) => e.cat === cat).slice(0, count);
+    wrongRun = 0;
+    for (const entry of list) {
+      if (stopping) break;
+      const how = await checkWord(entry.w, grownup, C.CATEGORY_PHRASE[cat], ctl);
+      if (how === STOP) break;
+      seedFromCheck(entry.w, how);
+      await keep();
+      if (how !== "miss") { results.everyday.push(entry.w); wrongRun = 0; }
+      else if (++wrongRun >= 3) break;
+    }
+  }
+
+  await finishPlacement();
 
   mount([card([
-    h(1, "All done!"),
+    h(1, stopping ? "That is enough for now" : "All done!"),
     p("", "You are starting on step " + prof.step + ": " + C.STEPS[prof.step - 1].name + "."),
-    p("small muted", "Words you already read will come back now and then, so they stick."),
-    E.slowWords(state.words).length
-      ? p("small muted", "The ones you had to sound out will come back as Fast Words, until you can just read them.")
+    stopping ? p("small muted", "Everything she read is saved. She will never have to do this again.") : null,
+    p("small muted", "Words you already read will pop up now and then, so they stick."),
+    E.carriedWords(state.words).length
+      ? p("small muted", "The ones you had to sound out come back to be taught properly.")
       : null,
     el("div", { class: "row", style: "justify-content:center" }, [btn("Start reading", () => show("lesson"), "primary big")]),
   ])]);
-});
+}
 
 function seedPlaced(word) {
   const prev = state.words[word];

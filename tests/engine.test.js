@@ -13,51 +13,60 @@ test("daysBetween counts whole days", () => {
 test("todayKey formats local date", () => {
   eq(E.todayKey(new Date(2026, 10, 5)), "2026-11-05");
 });
-test("applyRoutine: all four steps ok makes a new word learned", () => {
-  eq(E.applyRoutine(undefined, allOk, "2026-11-12"),
-    { status: "learned", lvl: 1, due: "2026-11-13", helps: 0, seen: 1, lastSeen: "2026-11-12", slow: false });
+test("applyRoutine: read whole with no help finishes the word on the first go", () => {
+  const s = E.applyRoutine(undefined, allOk, "2026-11-30", 7);
+  eq(s.status, "learned"); eq(s.firstTry, true); eq(s.lastLesson, 7); eq(s.seen, 1);
+  eq(s.helps, 0); eq(s.lastSeen, "2026-11-30");
+  eq(s.due, undefined); eq(s.lvl, undefined); eq(s.slow, undefined);
 });
-test("applyRoutine: any helped step keeps the word practicing", () => {
-  const s = E.applyRoutine(undefined, { say: "ok", spell: "help", mean: "help", story: "ok" }, "2026-11-12");
-  eq(s.status, "practicing"); eq(s.lvl, 0); eq(s.due, "2026-11-13"); eq(s.helps, 2); eq(s.seen, 1);
+test("applyRoutine: sounding it out does not finish it, and is not a help", () => {
+  const s = E.applyRoutine(undefined, { ...allOk, say: "slow" }, "2026-11-30", 7);
+  eq(s.status, "practicing"); eq(s.helps, 0); eq(s.firstTry, false);
+});
+test("applyRoutine: a helped step keeps it practicing", () => {
+  const s = E.applyRoutine(undefined, { say: "ok", spell: "help", mean: "help", story: "ok" }, "2026-11-30", 7);
+  eq(s.status, "practicing"); eq(s.helps, 2); eq(s.seen, 1);
 });
 test("applyRoutine: helps accumulate across attempts", () => {
-  const first = E.applyRoutine(undefined, { ...allOk, spell: "help" }, "2026-11-12");
-  const second = E.applyRoutine(first, { ...allOk, say: "help" }, "2026-11-13");
+  const first = E.applyRoutine(undefined, { ...allOk, spell: "help" }, "2026-11-30", 7);
+  const second = E.applyRoutine(first, { ...allOk, say: "help" }, "2026-12-01", 8);
   eq(second.helps, 2); eq(second.seen, 2); eq(second.status, "practicing");
 });
 test("applyRoutine: a placed word becomes learned after an all-ok routine", () => {
-  const s = E.applyRoutine({ status: "placed", lvl: 0, due: null, helps: 0, seen: 0, lastSeen: null }, allOk, "2026-11-12");
-  eq(s.status, "learned"); eq(s.lvl, 1);
+  const s = E.applyRoutine({ status: "placed", firstTry: false, lastLesson: 0, helps: 0, seen: 0, lastSeen: null }, allOk, "2026-11-30", 7);
+  eq(s.status, "learned"); eq(s.firstTry, true);
 });
-test("applyReview: a passed review moves to the next interval", () => {
-  const s = E.applyReview({ status: "learned", lvl: 1, due: "2026-11-13", helps: 0, seen: 1, lastSeen: "2026-11-12" }, true, "2026-11-13");
-  eq(s.lvl, 2); eq(s.due, "2026-11-16"); eq(s.status, "learned");
+test("applyRoutine: the maths routine uses the same rule under its own step names", () => {
+  const r = { tried: "ok", family: "ok", why: "ok", problem: "ok" };
+  const s = E.applyRoutine(undefined, r, "2026-11-30", 3, ["tried", "family", "why", "problem"], "tried");
+  eq(s.status, "learned"); eq(s.firstTry, true);
 });
-test("applyReview: intervals stop growing at 30 days", () => {
-  const s = E.applyReview({ status: "learned", lvl: 5, due: "2026-11-13", helps: 0, seen: 5, lastSeen: "2026-11-01" }, true, "2026-11-13");
-  eq(s.due, "2026-12-13");
+test("applyRetry: read whole at the back of the lesson finishes it, but not as a first try", () => {
+  const first = E.applyRoutine(undefined, { ...allOk, say: "slow" }, "2026-11-30", 7);
+  const s = E.applyRetry(first, allOk, "2026-11-30", 7);
+  eq(s.status, "learned"); eq(s.firstTry, false); eq(s.seen, 2);
 });
-test("applyReview: a missed review sends the word back to practicing", () => {
-  const s = E.applyReview({ status: "learned", lvl: 3, due: "2026-11-13", helps: 0, seen: 3, lastSeen: "2026-11-06" }, false, "2026-11-13");
-  eq(s.status, "practicing"); eq(s.lvl, 0); eq(s.due, "2026-11-14");
+test("applyRetry: stuck a second time leaves it practicing, to carry over", () => {
+  const first = E.applyRoutine(undefined, { ...allOk, say: "miss" }, "2026-11-30", 7);
+  eq(E.applyRetry(first, { ...allOk, say: "slow" }, "2026-11-30", 7).status, "practicing");
 });
-test("dueReviews: only learned words that are due, oldest first", () => {
-  const words = {
-    a: { status: "learned", due: "2026-11-12" },
-    b: { status: "learned", due: "2026-11-10" },
-    c: { status: "learned", due: "2026-11-20" },
-    d: { status: "practicing", due: "2026-11-01" },
-  };
-  eq(E.dueReviews(words, "2026-11-12"), ["b", "a"]);
+test("applyQuick: a finished word read whole stays finished and keeps its first-try mark", () => {
+  const prev = { status: "learned", firstTry: true, lastLesson: 2, seen: 3, helps: 0, lastSeen: "2026-11-20" };
+  const s = E.applyQuick(prev, "ok", "2026-11-30", 9);
+  eq(s.status, "learned"); eq(s.firstTry, true); eq(s.lastLesson, 9); eq(s.seen, 4);
 });
-test("dueReviews: capped at 8 after a long break", () => {
-  const words = {};
-  for (let i = 0; i < 30; i++) words["w" + i] = { status: "learned", due: "2026-11-01" };
-  eq(E.dueReviews(words, "2026-11-12").length, 8);
+test("applyQuick: a pop-up she can no longer read goes back to practicing", () => {
+  const prev = { status: "learned", firstTry: true, lastLesson: 2, seen: 3, helps: 0, lastSeen: "2026-11-20" };
+  eq(E.applyQuick(prev, "slow", "2026-11-30", 9).status, "practicing");
+  eq(E.applyQuick(prev, "miss", "2026-11-30", 9).helps, 1);
 });
-test("INTERVALS are 1, 3, 7, 14, 30 days", () => {
-  eq(E.INTERVALS, [1, 3, 7, 14, 30]);
+test("applyQuick: a word met for the first time in the quick round is still handled", () => {
+  eq(E.applyQuick(undefined, "ok", "2026-11-30", 1).status, "learned");
+  eq(E.applyQuick(undefined, "miss", "2026-11-30", 1).status, "practicing");
+});
+test("the review ladder is gone", () => {
+  eq(E.INTERVALS, undefined); eq(E.dueReviews, undefined);
+  eq(E.applyFast, undefined); eq(E.applyReview, undefined);
 });
 
 // ---- Task 2: matching, story check, text helpers ----
@@ -118,19 +127,9 @@ const learned = (due = "2026-12-30", lastSeen = "2026-11-10") => ({ status: "lea
 const T = "2026-11-12";
 
 test("buildLesson: a fresh learner gets 3 step words, 1 sight word, 1 everyday word", () => {
-  const l = E.buildLesson({ profile: profile(), words: {}, content, today: T });
+  const l = E.buildLesson({ profile: profile(), words: {}, content, today: T, lessonNo: 1, seed: T });
   eq(l.newWords, ["cat", "map", "sat"]); eq(l.sight, ["the"]); eq(l.everyday, ["red"]);
-  eq(l.reviews, []); eq(l.placed, []); eq(l.step, 1);
-});
-test("buildLesson: warm-up has 5 words and falls back to step words not being taught today", () => {
-  const l = E.buildLesson({ profile: profile(), words: {}, content, today: T });
-  eq(l.warmup, ["pig", "sit", "big", "hat", "pin"]);
-});
-test("buildLesson: warm-up prefers learned words, most recently seen first, skipping due reviews", () => {
-  const words = { cat: learned("2026-12-30", "2026-11-10"), map: learned("2026-12-30", "2026-11-11"), sat: learned("2026-11-12", "2026-11-11") };
-  const l = E.buildLesson({ profile: profile(), words, content, today: T });
-  eq(l.warmup.slice(0, 2), ["map", "cat"]); eq(l.warmup.length, 5); ok(!l.warmup.includes("sat"));
-  eq(l.reviews, ["sat"]);
+  eq(l.carried, []); eq(l.popups, []); eq(l.placed, []); eq(l.step, 1);
 });
 test("buildLesson: two everyday words after three help-free lessons", () => {
   const l = E.buildLesson({ profile: profile({ recentHelpFree: [true, true, true] }), words: {}, content, today: T });
@@ -140,25 +139,25 @@ test("buildLesson: one everyday word if any recent lesson needed help", () => {
   const l = E.buildLesson({ profile: profile({ recentHelpFree: [true, false, true] }), words: {}, content, today: T });
   eq(l.everyday.length, 1);
 });
-test("buildLesson: reviews are capped at 8 after a long break", () => {
-  const words = {};
-  for (let i = 0; i < 30; i++) words["w" + i] = learned("2026-11-01");
-  eq(E.buildLesson({ profile: profile(), words, content, today: T }).reviews.length, 8);
-});
 test("buildLesson: at most 3 placed words come back, lowest step first", () => {
   const words = {};
   for (const w of ["ship", "shop", "cat", "map", "sat", "pig", "the", "red", "fish", "dish"]) words[w] = { status: "placed", lvl: 0, due: null, helps: 0, seen: 0 };
   const l = E.buildLesson({ profile: profile({ step: 2 }), words, content, today: T });
   eq(l.placed, ["cat", "map", "sat"]);
 });
-test("buildLesson: practicing words come before unseen ones, oldest first", () => {
-  const words = { pig: { status: "practicing", lastSeen: "2026-11-10" }, sit: { status: "practicing", lastSeen: "2026-11-09" } };
-  eq(E.buildLesson({ profile: profile(), words, content, today: T }).newWords, ["sit", "pig", "cat"]);
+test("buildLesson: words she has met and not finished are carried, the oldest first", () => {
+  const words = { pig: { status: "practicing", firstTry: false, lastSeen: "2026-11-10", lastLesson: 4, seen: 1, helps: 0 },
+                  sit: { status: "practicing", firstTry: false, lastSeen: "2026-11-09", lastLesson: 4, seen: 1, helps: 0 } };
+  const l = E.buildLesson({ profile: profile(), words, content, today: T, lessonNo: 5, seed: T });
+  eq(l.carried, ["sit", "pig"]);
+  eq(l.newWords, ["cat", "map"], "two carried words leave two of the four teaching slots");
 });
-test("buildLesson: fills from earlier steps' practicing words when the step is nearly done", () => {
-  const words = { map: { status: "practicing", lastSeen: "2026-11-01" } };
+test("buildLesson: a word left behind on an earlier step is carried, not stranded", () => {
+  const words = { map: { status: "practicing", firstTry: false, lastSeen: "2026-11-01", lastLesson: 2, seen: 1, helps: 0 } };
   for (const w of ["ship", "shop", "fish", "dish", "chin", "chop", "much", "rich", "shed"]) words[w] = learned();
-  eq(E.buildLesson({ profile: profile({ step: 2 }), words, content, today: T }).newWords, ["chat", "map"]);
+  const l = E.buildLesson({ profile: profile({ step: 2 }), words, content, today: T, lessonNo: 9, seed: T });
+  eq(l.carried, ["map"], "a step 1 word still comes back while she is on step 2");
+  ok(l.newWords.includes("chat"));
 });
 test("buildLesson: introPattern is the first new word's pattern that has not been taught", () => {
   const l = E.buildLesson({ profile: profile(), words: {}, content, today: T });
@@ -203,8 +202,10 @@ test("placementStep: the first-day check never places her past the 2nd-grade lad
   eq(E.MAX_PLACEMENT_STEP, 10);
   eq(E.placementStep(perfect, 4), 4, "fewer steps than the cap");
 });
-test("placementStep: no misses anywhere means the top step", () => {
-  eq(E.placementStep({ 1: [true, true, true, true], 2: [true, true, false, true] }, 10), 10);
+test("placementStep: one miss in a step is not two, so it is not where she starts", () => {
+  // She was asked steps 1 and 2 and failed neither, so she starts on step 3. The cap only
+  // applies to a child who passed every step the check asked; that case is tested below.
+  eq(E.placementStep({ 1: [true, true, true, true], 2: [true, true, false, true] }, 10), 3);
 });
 test("wpm rounds words per minute and survives zero time", () => {
   eq(E.wpm(40, 60000), 40); eq(E.wpm(30, 45000), 40); eq(E.wpm(10, 0), 0);
@@ -253,89 +254,84 @@ test("readAlong: a wrong word does not count as read", () => {
 test("readAlong: nothing heard yet means nothing read", () => {
   eq(E.matchReadAlong(toks("The cat sat"), []), 0);
 });
-test("buildLesson: no word is both a warm-up and a word she is taught today", () => {
-  const words = {};
-  for (const w of ["ship", "shop", "fish"]) words[w] = { status: "placed", lvl: 0, due: null, helps: 0, seen: 0 };
-  const l = E.buildLesson({ profile: profile({ step: 2 }), words, content, today: T });
-  const taught = new Set([...l.newWords, ...l.placed, ...l.sight, ...l.everyday, ...l.reviews]);
-  eq(l.warmup.filter((w) => taught.has(w)), []);
-});
 
 // ---- Fluency: reading a word whole, not spelling it out first ----
 const slowSay = { say: "slow", spell: "ok", mean: "ok", story: "ok" };
-test("fluency: a word read right away is learned", () => {
-  const s = E.applyRoutine(undefined, allOk, "2026-11-12");
-  eq(s.status, "learned"); eq(s.slow, false);
+test("fluency: a word read right away is finished on the first go", () => {
+  const s = E.applyRoutine(undefined, allOk, "2026-11-30", 1);
+  eq(s.status, "learned"); eq(s.firstTry, true);
 });
-test("fluency: a word she sounded out is not learned yet, and comes back tomorrow", () => {
-  const s = E.applyRoutine(undefined, slowSay, "2026-11-12");
-  eq(s.status, "practicing"); eq(s.slow, true); eq(s.due, "2026-11-13"); eq(s.helps, 0);
+test("fluency: a word she sounded out is not finished, and waits at the back of the lesson", () => {
+  const s = E.applyRoutine(undefined, slowSay, "2026-11-30", 1);
+  eq(s.status, "practicing"); eq(s.helps, 0); eq(s.firstTry, false);
 });
 test("fluency: sounding out is not counted as needing help", () => {
-  eq(E.applyRoutine(undefined, slowSay, "2026-11-12").helps, 0);
+  eq(E.applyRoutine(undefined, slowSay, "2026-11-30", 1).helps, 0);
 });
-test("fluency: a word that needed help goes back to the full routine, not to fast practice", () => {
-  const s = E.applyRoutine(undefined, { say: "slow", spell: "help", mean: "ok", story: "ok" }, "2026-11-12");
-  eq(s.status, "practicing"); eq(s.slow, false); eq(s.helps, 1);
+test("fluency: a word that needed help is not finished either", () => {
+  const s = E.applyRoutine(undefined, { say: "slow", spell: "help", mean: "ok", story: "ok" }, "2026-11-30", 1);
+  eq(s.status, "practicing"); eq(s.helps, 1);
 });
-test("fast practice: reading a sounded-out word right away promotes it", () => {
-  const before = { status: "practicing", slow: true, lvl: 0, due: "2026-11-13", helps: 0, seen: 1, lastSeen: "2026-11-12" };
-  const s = E.applyFast(before, "ok", "2026-11-13");
-  eq(s.status, "learned"); eq(s.lvl, 1); eq(s.slow, false); eq(s.due, "2026-11-14");
+test("quick round: a carried word read right away is finished, but not as a first try", () => {
+  const before = { status: "practicing", firstTry: false, lastLesson: 1, helps: 0, seen: 1, lastSeen: "2026-11-29" };
+  const s = E.applyQuick(before, "ok", "2026-11-30", 2);
+  eq(s.status, "learned"); eq(s.firstTry, false); eq(s.lastLesson, 2);
 });
-test("fast practice: a learned word read right away moves to the next review", () => {
-  const before = { status: "learned", slow: false, lvl: 2, due: "2026-11-13", helps: 0, seen: 3, lastSeen: "2026-11-10" };
-  const s = E.applyFast(before, "ok", "2026-11-13");
-  eq(s.lvl, 3); eq(s.due, "2026-11-20"); eq(s.status, "learned");
+test("quick round: a finished word read right away stays finished and its cooldown restarts", () => {
+  const before = { status: "learned", firstTry: true, lastLesson: 2, helps: 0, seen: 3, lastSeen: "2026-11-20" };
+  const s = E.applyQuick(before, "ok", "2026-11-30", 6);
+  eq(s.status, "learned"); eq(s.firstTry, true); eq(s.lastLesson, 6);
 });
-test("fast practice: a learned word she now sounds out goes back to fast practice", () => {
-  const before = { status: "learned", slow: false, lvl: 3, due: "2026-11-13", helps: 0, seen: 4, lastSeen: "2026-11-10" };
-  const s = E.applyFast(before, "slow", "2026-11-13");
-  eq(s.status, "practicing"); eq(s.slow, true); eq(s.lvl, 0); eq(s.due, "2026-11-14");
+test("quick round: a finished word she now sounds out is taught again", () => {
+  const before = { status: "learned", firstTry: true, lastLesson: 2, helps: 0, seen: 4, lastSeen: "2026-11-20" };
+  const s = E.applyQuick(before, "slow", "2026-11-30", 6);
+  eq(s.status, "practicing"); eq(s.firstTry, false);
 });
-test("fast practice: a word she could not read at all needs the whole routine again", () => {
-  const before = { status: "learned", slow: false, lvl: 3, due: "2026-11-13", helps: 0, seen: 4, lastSeen: "2026-11-10" };
-  const s = E.applyFast(before, "miss", "2026-11-13");
-  eq(s.status, "practicing"); eq(s.slow, false); eq(s.helps, 1);
+test("quick round: a word she could not read at all is taught again and counted as a help", () => {
+  const before = { status: "learned", firstTry: true, lastLesson: 2, helps: 0, seen: 4, lastSeen: "2026-11-20" };
+  const s = E.applyQuick(before, "miss", "2026-11-30", 6);
+  eq(s.status, "practicing"); eq(s.helps, 1);
 });
-test("fluency counts: how many she reads right away and how many she sounds out", () => {
+test("fluency counts: knowing it cold, getting it on a second go, and still being taught", () => {
   const words = {
-    cat: { status: "learned", slow: false }, map: { status: "learned", slow: false },
-    ship: { status: "practicing", slow: true }, fish: { status: "practicing", slow: true },
-    chin: { status: "practicing", slow: false }, dish: { status: "placed" },
+    cat: { status: "learned", firstTry: true }, map: { status: "learned", firstTry: true },
+    fish: { status: "learned", firstTry: false },
+    ship: { status: "practicing", firstTry: false }, shop: { status: "practicing", firstTry: false },
+    the: { status: "placed", firstTry: false },
   };
-  eq(E.fluencyCounts(words), { instant: 2, slow: 2 });
-  eq(E.slowWords(words), ["fish", "ship"]);
+  eq(E.fluencyCounts(words), { instant: 2, secondGo: 1, practising: 2 });
+  eq(E.slowWords, undefined, "the slow flag is gone, and so is the function that read it");
 });
-test("buildLesson: fast practice takes sounded-out words first, oldest first", () => {
+test("buildLesson: words carried over lead the lesson, the longest unseen first", () => {
   const words = {
-    cat: { status: "practicing", slow: true, lastSeen: "2026-11-10" },
-    map: { status: "practicing", slow: true, lastSeen: "2026-11-09" },
-    sat: { status: "learned", slow: false, due: "2026-12-30", lastSeen: "2026-11-11" },
+    cat: { status: "practicing", firstTry: false, lastSeen: "2026-11-10", lastLesson: 5, seen: 1, helps: 0 },
+    map: { status: "practicing", firstTry: false, lastSeen: "2026-11-09", lastLesson: 5, seen: 1, helps: 0 },
+    sat: { status: "learned", firstTry: true, lastSeen: "2026-11-11", lastLesson: 5, seen: 2, helps: 0 },
   };
-  const l = E.buildLesson({ profile: profile(), words, content, today: T });
-  eq(l.warmup.slice(0, 3), ["map", "cat", "sat"]);
+  const l = E.buildLesson({ profile: profile(), words, content, today: T, lessonNo: 6, seed: T });
+  eq(l.carried, ["map", "cat"]);
+  eq(l.popups, [], "sat was seen last lesson, so it is still cooling down");
 });
-test("buildLesson: a sounded-out word is not taught from scratch again", () => {
-  const words = { cat: { status: "practicing", slow: true, lastSeen: "2026-11-10" } };
-  const l = E.buildLesson({ profile: profile(), words, content, today: T });
-  ok(!l.newWords.includes("cat"), "cat belongs in fast practice, not new words");
-  ok(l.warmup.includes("cat"));
+test("buildLesson: a word she sounded out IS taught again — the bug this plan exists to fix", () => {
+  const words = { cat: { status: "practicing", firstTry: false, lastSeen: "2026-11-10", lastLesson: 5, seen: 1, helps: 0 } };
+  const l = E.buildLesson({ profile: profile(), words, content, today: T, lessonNo: 6, seed: T });
+  ok(l.carried.includes("cat"), "cat is carried over to be taught, not locked into a speed drill");
+  ok(l.newWords.length > 0, "and she still gets something new");
 });
 
 // ---- A progress summary a parent can send to themselves ----
 test("summary: says where she is in plain words", () => {
   const words = {
-    cat: { status: "learned", slow: false }, map: { status: "learned", slow: false },
-    ship: { status: "practicing", slow: true, lastSeen: "2026-11-13" },
-    pig: { status: "practicing", slow: false, helps: 4 },
+    cat: { status: "learned", firstTry: true }, map: { status: "learned", firstTry: true },
+    ship: { status: "practicing", firstTry: false, lastSeen: "2026-11-13" },
+    pig: { status: "practicing", firstTry: false, helps: 4 },
   };
   const days = { "2026-11-12": { minutes: 15, practiced: ["cat"], storyWpm: [30, 38] }, "2026-11-13": { minutes: 16, practiced: ["map"], storyWpm: [34, 44] } };
   const text = E.progressSummary({ profile: profile({ step: 2, name: "Ava" }), words, days, content, today: "2026-11-13" });
   ok(text.includes("Ava"), text);
   ok(text.includes("2 days practiced"), text);
-  ok(text.includes("Reads whole: 2"), text);
-  ok(text.includes("Still sounds out: 1"), text);
+  ok(text.includes("Knew cold, first go: 2"), text);
+  ok(text.includes("Still being taught: 2"), text);
   ok(text.includes("ship"), text);
   ok(text.includes("Step 2"), text);
   ok(text.includes("34 then 44"), text);
@@ -343,7 +339,7 @@ test("summary: says where she is in plain words", () => {
 });
 test("summary: a brand new learner still gets a readable note", () => {
   const text = E.progressSummary({ profile: profile(), words: {}, days: {}, content, today: "2026-11-13" });
-  ok(text.includes("Reads whole: 0"), text);
+  ok(text.includes("Knew cold, first go: 0"), text);
   ok(!text.includes("undefined"), text);
   ok(!text.includes("NaN"), text);
 });
@@ -383,16 +379,16 @@ test("chooseStory: no step stories for her step falls back to step 1", () => {
 const MSTEPS = ["tried", "family", "why", "problem"];
 test("applyRoutine: a maths result marks a fact learned when she knew it first try", () => {
   const r = { tried: "ok", family: "ok", why: "ok", problem: "ok" };
-  const s = E.applyRoutine(null, r, "2026-11-26", MSTEPS, "tried");
-  eq(s.status, "learned"); eq(s.lvl, 1); eq(s.slow, false);
+  const s = E.applyRoutine(null, r, "2026-11-26", 3, MSTEPS, "tried");
+  eq(s.status, "learned"); eq(s.firstTry, true);
 });
 test("applyRoutine: a fact she worked out is practising, not learned", () => {
-  const s = E.applyRoutine(null, { tried: "slow", family: "ok", why: "ok", problem: "ok" }, "2026-11-26", MSTEPS, "tried");
-  eq(s.status, "practicing"); eq(s.slow, true);
+  const s = E.applyRoutine(null, { tried: "slow", family: "ok", why: "ok", problem: "ok" }, "2026-11-26", 3, MSTEPS, "tried");
+  eq(s.status, "practicing"); eq(s.firstTry, false);
 });
 test("applyRoutine: a maths step she needed help on counts as a help", () => {
-  const s = E.applyRoutine(null, { tried: "ok", family: "help", why: "ok", problem: "ok" }, "2026-11-26", MSTEPS, "tried");
-  eq(s.status, "practicing"); eq(s.helps, 1); eq(s.slow, false);
+  const s = E.applyRoutine(null, { tried: "ok", family: "help", why: "ok", problem: "ok" }, "2026-11-26", 3, MSTEPS, "tried");
+  eq(s.status, "practicing"); eq(s.helps, 1);
 });
 
 // ---- Maths, Task 3: scheduling facts and building a maths lesson ----
@@ -417,33 +413,28 @@ test("buildMathLesson: a fresh learner gets her level and two new families", () 
   eq(l.level, 1);
   eq(l.newFamilies.length, E.FAMILIES_PER_LESSON);
   eq(l.newFamilies, [[0, 0], [0, 1]]);
-  eq(l.reviews, []);
+  eq(l.popups, []); eq(l.carried, []);
 });
 test("buildMathLesson: a family she is part way through comes before an unseen one", () => {
   const facts = { "0+3": factSlow("2026-11-20"), "3+0": { ...factSlow("2026-11-20"), slow: false } };
   const l = E.buildMathLesson({ profile: { mathLevel: 1 }, facts, content: MC, today: "2026-11-26" });
   eq(l.newFamilies[0], [0, 3]);
 });
-test("buildMathLesson: facts she worked out come back as Fast Facts warmup", () => {
-  // Both families are finished apart from her speed, so the lesson teaches neither
-  // again: a fact she can work out needs practice, not another explanation.
+test("buildMathLesson: a fact she worked out is taught again, not locked into a drill", () => {
+  // The old rule shut a fact she could work out out of teaching for good, which is how
+  // her lesson came to repeat itself. Now it is open again.
   const facts = {
     "7+7": factSlow("2026-11-24"), "14-7": factLearned(),
     "6+6": factSlow("2026-11-25"), "12-6": factLearned(),
   };
-  const l = E.buildMathLesson({ profile: { mathLevel: 2 }, facts, content: MC, today: "2026-11-26" });
-  eq(l.warmup.slice(0, 2), ["7+7", "6+6"]);
+  const l = E.buildMathLesson({ profile: { mathLevel: 2, mathLessons: 6 }, facts, content: MC, today: "2026-11-26" });
+  ok(l.newFamilies.length > 0, "the families she has not finished are open again");
 });
-test("buildMathLesson: warmup never grows past the Fast Facts size", () => {
+test("buildMathLesson: the carried facts never grow past the Fast Facts size", () => {
   const facts = {};
-  for (let i = 0; i <= 10; i++) facts["0+" + i] = factSlow("2026-11-2" + (i % 10));
-  const l = E.buildMathLesson({ profile: { mathLevel: 1 }, facts, content: MC, today: "2026-11-26" });
-  eq(l.warmup.length, E.FAST_FACTS_SIZE);
-});
-test("buildMathLesson: facts due for review are included", () => {
-  const facts = { "4+4": factLearned("2026-11-25"), "8-4": factLearned("2026-12-20") };
-  const l = E.buildMathLesson({ profile: { mathLevel: 2 }, facts, content: MC, today: "2026-11-26" });
-  eq(l.reviews, ["4+4"]);
+  for (let i = 0; i <= 10; i++) facts["9+" + i] = factSlow("2026-11-2" + (i % 10));
+  const l = E.buildMathLesson({ profile: { mathLevel: 1, mathLessons: 4 }, facts, content: MC, today: "2026-11-26", lessonNo: 4, seed: "s" });
+  eq(l.carried.length, E.FAST_FACTS_SIZE);
 });
 test("buildMathLesson: nothing left in her level pulls unfinished families from the earlier ones", () => {
   const facts = {};
@@ -458,12 +449,12 @@ test("buildMathLesson: nothing left in her level pulls unfinished families from 
 
 // Review Focus 1 — the rule the whole app turns on. Both branches are "correct".
 test("a fact answered correctly but too slowly is not learned", () => {
-  const s = E.applyFast(null, "slow", "2026-11-26");
-  eq(s.status, "practicing"); eq(s.slow, true); eq(s.due, "2026-11-27");
+  const s = E.applyQuick(null, "slow", "2026-11-30", 4);
+  eq(s.status, "practicing"); eq(s.firstTry, false); eq(s.lastLesson, 4);
 });
 test("a fact answered correctly inside the bar is learned", () => {
-  const s = E.applyFast(null, "ok", "2026-11-26");
-  eq(s.status, "learned"); eq(s.slow, false);
+  const s = E.applyQuick(null, "ok", "2026-11-30", 4);
+  eq(s.status, "learned"); eq(s.firstTry, true);
 });
 
 test("canAdvanceLevel: 80% of the level's facts learned, and not before", () => {
@@ -592,13 +583,13 @@ test("progressSummary: says nothing about maths until she has done some", () => 
   const content = { STEPS: [{ id: 1, name: "Short a and i", words: [{ w: "cat" }, { w: "hat" }] }] };
   const base = { profile: { name: "Ada", step: 1 }, words: { cat: { status: "learned" } }, days: { "2026-11-26": { minutes: 12 } }, content, today: "2026-11-26" };
   ok(!E.progressSummary(base).includes("Maths"));
-  const withMaths = E.progressSummary({ ...base, facts: { "3+4": { status: "learned" } }, profile: { name: "Ada", step: 1, mathLevel: 2 } });
+  const withMaths = E.progressSummary({ ...base, facts: { "3+4": { status: "learned", firstTry: true } }, profile: { name: "Ada", step: 1, mathLevel: 2 } });
   ok(withMaths.includes("Maths"), withMaths);
   ok(withMaths.includes("Knows cold: 1"), withMaths);
 });
 test("buildMathLesson: her very first lesson has no Fast Facts, because she has met none", () => {
-  const l = E.buildMathLesson({ profile: { mathLevel: 5 }, facts: {}, content: MC, today: "2026-11-26" });
-  eq(l.warmup, []);
+  const l = E.buildMathLesson({ profile: { mathLevel: 5 }, facts: {}, content: MC, today: "2026-11-26", lessonNo: 1, seed: "s" });
+  eq(l.carried, []); eq(l.popups, []);
   eq(l.newFamilies.length, 2);
 });
 
@@ -701,4 +692,162 @@ test("suggestedBar: never suggests a bar outside what a child can use", () => {
   const silly = [100, 120, 110, 130, 105, 115].concat([30000, 31000, 32000, 30500, 33000, 31500]);
   const got = E.suggestedBar(silly);
   ok(got.split >= 2000 && got.split <= 8000, "split " + got.split);
+});
+
+// ---- 2026-11-30: one word, one go. Task 1: her existing saved data ----
+
+test("migrateWords: a learned word stays learned and counts as a first-try read", () => {
+  const out = E.migrateWords({ cat: { status: "learned", lvl: 3, due: "2026-12-01", slow: false, seen: 4, helps: 0, lastSeen: "2026-11-20" } });
+  eq(out.cat.status, "learned"); eq(out.cat.firstTry, true); eq(out.cat.lastLesson, 0);
+  eq(out.cat.lvl, undefined); eq(out.cat.due, undefined); eq(out.cat.slow, undefined);
+  eq(out.cat.seen, 4); eq(out.cat.lastSeen, "2026-11-20");
+});
+test("migrateWords: a word she used to sound out becomes teachable again", () => {
+  const out = E.migrateWords({ map: { status: "practicing", lvl: 0, due: "2026-11-21", slow: true, seen: 9, helps: 0, lastSeen: "2026-11-20" } });
+  eq(out.map.status, "practicing"); eq(out.map.slow, undefined); eq(out.map.seen, 9);
+});
+test("migrateWords: placed words are left placed, and running it twice changes nothing", () => {
+  const once = E.migrateWords({ the: { status: "placed", lvl: 0, due: null, slow: false, seen: 0, helps: 0, lastSeen: null } });
+  eq(once.the.status, "placed");
+  eq(E.migrateWords(once), once);
+});
+test("migrateWords: an empty store migrates to an empty store", () => { eq(E.migrateWords({}), {}); });
+test("migrateProfile: lessons start from the days she has already practised", () => {
+  const p = E.migrateProfile({ step: 1 }, { "2026-11-20": { minutes: 12, practiced: ["cat"] }, "2026-11-21": { mathMinutes: 5 } });
+  eq(p.lessons, 1); eq(p.mathLessons, 1);
+});
+test("migrateProfile: a profile that already has counts is untouched", () => {
+  const p = E.migrateProfile({ step: 4, lessons: 12, mathLessons: 2 }, {});
+  eq(p.lessons, 12); eq(p.mathLessons, 2);
+});
+
+// ---- Task 3: the random pop-up draw ----
+// `learned` is already taken in this file by the old two-argument helper, so the finished
+// words here are built by `finished`.
+const finished = (lastLesson) => ({ status: "learned", firstTry: true, lastLesson, seen: 2, helps: 0, lastSeen: "2026-11-20" });
+
+test("drawPopups: only finished words, and only after three lessons have passed", () => {
+  const words = { cat: finished(7), hat: finished(6), map: finished(5),
+                  sat: { status: "practicing", firstTry: false, lastLesson: 5, seen: 1, helps: 0, lastSeen: "2026-11-20" } };
+  const got = E.drawPopups(words, 9, "2026-11-30", 3);
+  eq(got.includes("cat"), false, "cat was seen two lessons ago");
+  eq(got.includes("sat"), false, "sat is not finished");
+  eq(got.slice().sort(), ["hat", "map"]);
+});
+test("drawPopups: the same seed draws the same words, a different seed does not", () => {
+  const words = {}; for (let i = 0; i < 20; i++) words["w" + i] = finished(1);
+  eq(E.drawPopups(words, 9, "2026-11-30", 3), E.drawPopups(words, 9, "2026-11-30", 3));
+  ok(E.drawPopups(words, 9, "2026-12-01", 3).join() !== E.drawPopups(words, 9, "2026-11-30", 3).join());
+});
+test("drawPopups: an empty pool draws nothing", () => {
+  eq(E.drawPopups({}, 1, "2026-11-30", 3), []);
+  eq(E.drawPopups({ cat: finished(1) }, 2, "2026-11-30", 3), [], "one lesson ago is too soon");
+});
+test("drawPopups: never the same word twice in one draw", () => {
+  const got = E.drawPopups({ a: finished(0), b: finished(0) }, 9, "2026-11-30", 3);
+  eq(got.length, new Set(got).size); eq(got.length, 2);
+});
+test("drawPopups: the cooldown is counted in lessons, so two lessons in one day still count", () => {
+  const words = { cat: finished(8) };
+  eq(E.drawPopups(words, 9, "2026-11-30", 3), [], "one lesson later, same day");
+  eq(E.drawPopups(words, 11, "2026-11-30", 3), ["cat"]);
+});
+test("carriedWords: practicing words, the longest unseen first", () => {
+  const words = { late: { status: "practicing", firstTry: false, lastSeen: "2026-11-29", seen: 1, helps: 0, lastLesson: 8 },
+                  early: { status: "practicing", firstTry: false, lastSeen: "2026-11-25", seen: 1, helps: 0, lastLesson: 5 },
+                  done: finished(1) };
+  eq(E.carriedWords(words), ["early", "late"]);
+});
+test("the lesson sizes are three pop-ups, a three-lesson cooldown, four taught words", () => {
+  eq(E.POPUPS_PER_LESSON, 3); eq(E.POPUP_COOLDOWN, 3); eq(E.TAUGHT_PER_LESSON, 4);
+});
+
+// ---- Task 4: the lesson keeps moving ----
+import * as RealContent from "../content.js";
+
+test("buildLesson: a pop-up is never also a carried or new word", () => {
+  const words = { cat: { status: "practicing", firstTry: false, lastSeen: "2026-11-28", lastLesson: 2, seen: 1, helps: 0 },
+                  hat: { status: "learned", firstTry: true, lastLesson: 1, seen: 2, helps: 0, lastSeen: "2026-11-20" } };
+  const l = E.buildLesson({ profile: profile(), words, content, today: T, lessonNo: 9, seed: "2026-11-30" });
+  const meeting = l.carried.concat(l.newWords, l.placed, l.sight, l.everyday);
+  eq(l.popups.some((w) => meeting.includes(w)), false);
+  eq(l.popups, ["hat"]);
+});
+test("buildLesson: a word finished this lesson is not served again in the next one", () => {
+  const words = { cat: { status: "learned", firstTry: true, lastLesson: 9, seen: 1, helps: 0, lastSeen: "2026-11-30" } };
+  const next = E.buildLesson({ profile: profile(), words, content, today: "2026-11-30", lessonNo: 10, seed: "2026-11-30b" });
+  eq(next.carried.concat(next.newWords, next.popups).includes("cat"), false);
+});
+test("buildLesson: two lessons on the same day are two lessons for the cooldown", () => {
+  const words = { cat: { status: "learned", firstTry: true, lastLesson: 9, seen: 1, helps: 0, lastSeen: "2026-11-30" } };
+  const same = E.buildLesson({ profile: profile(), words, content, today: "2026-11-30", lessonNo: 10, seed: "2026-11-30" });
+  eq(same.popups.includes("cat"), false, "she only just finished it");
+  const later = E.buildLesson({ profile: profile(), words, content, today: "2026-11-30", lessonNo: 12, seed: "2026-11-30" });
+  eq(later.popups, ["cat"]);
+});
+
+// The regression this whole change exists for. Before it, a girl who sounds every word out
+// got no new words from day four, stayed on step 1 for ever, and met the same handful of
+// words every single day.
+test("fourteen days: a girl who sounds every word out still gets new words and leaves step 1", () => {
+  const prof = { step: 1, stepStartedDay: "2026-11-16", introduced: [], recentHelpFree: [], lessons: 0 };
+  const words = {};
+  let served = 0;
+  const seenEachDay = [];
+  for (let i = 0; i < 14; i++) {
+    const day = E.addDays("2026-11-16", i);
+    prof.lessons += 1;
+    const plan = E.buildLesson({ profile: prof, words, content: RealContent, today: day, lessonNo: prof.lessons, seed: day });
+    const teach = plan.carried.concat(plan.newWords, plan.placed, plan.sight, plan.everyday);
+    ok(teach.length >= 4, "day " + (i + 1) + " offered only " + teach.length + " words to teach");
+    served += teach.length;
+    seenEachDay.push(teach.concat(plan.popups).join(" "));
+    // She sounds every word out on her first go, then reads it whole at the back of the lesson.
+    for (const w of teach) {
+      words[w] = E.applyRoutine(words[w], { say: "slow", spell: "ok", mean: "ok", story: "ok" }, day, prof.lessons);
+      words[w] = E.applyRetry(words[w], { say: "ok", spell: "ok", mean: "ok", story: "ok" }, day, prof.lessons);
+    }
+    for (const w of plan.popups) words[w] = E.applyQuick(words[w], "ok", day, prof.lessons);
+    if (E.canAdvance(prof.step, words, RealContent, 0)) { prof.step += 1; prof.stepStartedDay = day; }
+  }
+  ok(prof.step > 1, "after fourteen days she is still on step 1");
+  // fluencyCounts does not report second goes until Task 8, so count them here.
+  ok(Object.keys(words).some((w) => words[w].status === "learned" && words[w].firstTry === false),
+    "nothing was recorded as needing a second go");
+  ok(served >= 56, "she was offered only " + served + " words in fourteen days");
+  eq(new Set(seenEachDay).size, 14, "two days ran the identical lesson");
+});
+
+// ---- Task 5: the maths lesson follows the same rules ----
+test("buildMathLesson: a carried fact whose family is not taught today is asked again", () => {
+  const facts = { "9+4": factSlow("2026-11-24") };
+  const l = E.buildMathLesson({ profile: { mathLevel: 1, mathLessons: 2 }, facts, content: MC, today: "2026-11-26", lessonNo: 2, seed: "s" });
+  eq(l.carried.includes("9+4"), true);
+});
+test("buildMathLesson: finished facts pop up only once three lessons have passed", () => {
+  const facts = { "9+9": { status: "learned", firstTry: true, lastLesson: 5, seen: 2, helps: 0, lastSeen: "2026-11-28" } };
+  eq(E.buildMathLesson({ profile: { mathLevel: 1, mathLessons: 6 }, facts, content: MC, today: "2026-11-30", lessonNo: 6, seed: "s" }).popups, []);
+  eq(E.buildMathLesson({ profile: { mathLevel: 1, mathLessons: 9 }, facts, content: MC, today: "2026-11-30", lessonNo: 9, seed: "s" }).popups, ["9+9"]);
+});
+test("levelProgress: a fact finished on a second go counts toward the level", () => {
+  const facts = {};
+  for (const k of MC.familyOf(1, 1)) facts[k] = { status: "learned", firstTry: false, lastLesson: 1, seen: 2, helps: 0, lastSeen: "2026-11-30" };
+  ok(E.levelProgress(1, facts, MC).learned > 0);
+});
+
+// ---- Task 9: a check stopped early must not place her above her head ----
+test("placementStep: nothing read yet starts her at the beginning, not at the cap", () => {
+  eq(E.placementStep({}, 14), 1, "a check stopped during the letter sounds");
+});
+test("placementStep: passing the steps she was asked starts her on the one after them", () => {
+  eq(E.placementStep({ 1: [true, true, true, true] }, 14), 2);
+  eq(E.placementStep({ 1: [true, true, true, true], 2: [true, true, true, true] }, 14), 3);
+});
+test("placementStep: passing every step she was asked still caps at 10", () => {
+  const scores = {};
+  for (let i = 1; i <= 14; i++) scores[i] = [true, true, true, true];
+  eq(E.placementStep(scores, 14), 10);
+});
+test("mathPlacementLevel: no sums answered starts her at level 1", () => {
+  eq(E.mathPlacementLevel({}), 1);
 });

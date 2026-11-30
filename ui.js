@@ -77,16 +77,8 @@ export function bar(fraction) {
 }
 
 /** Shuffle, with an optional seed word so the same question keeps the same order. */
-export function shuffle(list, seed = "") {
-  const out = list.slice();
-  let n = 0;
-  for (let i = 0; i < seed.length; i++) n = (n * 31 + seed.charCodeAt(i)) >>> 0;
-  const rnd = () => { n = (n * 1103515245 + 12345) >>> 0; return seed ? n / 4294967296 : Math.random(); };
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(rnd() * (i + 1));
-    [out[i], out[j]] = [out[j], out[i]];
-  }
-  return out;
-}
+// Shuffling lives in engine.js, where the random pop-up draw needs it and no browser
+// is in the way. Re-exported here so the screens keep importing it from one place.
+export { shuffle } from "./engine.js";
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
