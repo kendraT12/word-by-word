@@ -26,6 +26,15 @@ const STEPS_OF_ROUTINE = ["say", "spell", "mean", "story"];
 
 const FRESH = { status: "new", firstTry: false, lastLesson: 0, helps: 0, seen: 0, lastSeen: null };
 
+/** A word or fact the app has just met, in the one shape everything understands.
+ *
+ *  The first-day checks seed records directly, and before this they wrote the old shape by
+ *  hand — one of them with a `slow: true` that nothing reads any more. One constructor, so
+ *  a screen can never seed a record the engine has stopped believing in. */
+export function newRecord(status, over = {}) {
+  return { ...FRESH, status, ...over };
+}
+
 /** Her words as they were saved before one-word-one-go, brought over.
  *
  *  The old shape carried a review ladder (`lvl`, `due`) and a `slow` flag. The flag is the
@@ -366,13 +375,24 @@ export function isStuck(profile, dayKeys) {
  *  and still not read a contraction. */
 export const MAX_PLACEMENT_STEP = 10;
 
+/** Was that step or level too hard for her?
+ *
+ *  Two misses is too hard, as it always was. The second half is for a check a grown-up
+ *  stopped in the middle: with only one word answered, one miss is not "two misses", and
+ *  the step would have read as PASSED — placing her above the very word she just missed.
+ *  Missing half of what she was actually asked is too hard, however few that was. */
+const tooHard = (scores) => {
+  const misses = scores.filter((x) => !x).length;
+  return misses >= 2 || (misses >= 1 && misses * 2 >= scores.length);
+};
+
 export function placementStep(stepScores, top = MAX_PLACEMENT_STEP) {
   const cap = Math.min(top, MAX_PLACEMENT_STEP);
   const ids = Object.keys(stepScores).map(Number).sort((a, b) => a - b);
   // A check stopped before she read anything tells us nothing, so it starts her at the
   // beginning. Guessing high here would drop a first-grader into 2nd-grade words.
   if (!ids.length) return 1;
-  for (const id of ids) if (stepScores[id].filter((x) => !x).length >= 2) return Math.min(id, cap);
+  for (const id of ids) if (tooHard(stepScores[id])) return Math.min(id, cap);
   // She passed every step she was asked, so she starts on the one after it.
   return Math.min(ids[ids.length - 1] + 1, cap);
 }
@@ -532,7 +552,7 @@ export function mathPlacementLevel(levelScores, top = MAX_PLACEMENT_LEVEL) {
   const cap = Math.min(top, MAX_PLACEMENT_LEVEL);
   const ids = Object.keys(levelScores).map(Number).sort((a, b) => a - b);
   if (!ids.length) return 1;
-  for (const id of ids) if (levelScores[id].filter((x) => !x).length >= 2) return Math.min(id, cap);
+  for (const id of ids) if (tooHard(levelScores[id])) return Math.min(id, cap);
   return Math.min(ids[ids.length - 1] + 1, cap);
 }
 

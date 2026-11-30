@@ -32,7 +32,8 @@ async function runMathLesson() {
 
   const plan = E.buildMathLesson({
     profile: prof, facts: state.facts, content: MC, today: today(),
-    lessonNo: prof.mathLessons, seed: today() + ":" + prof.mathLessons,
+    // Seeded from the date, so closing the app and coming back does not reshuffle it.
+    lessonNo: prof.mathLessons, seed: today(),
   });
   const level = MC.levelById(plan.level);
   const startedAt = Date.now();
@@ -272,7 +273,7 @@ async function finishMathCheck() {
   // so the lesson never walks her through n+0 again, and they never count as known cold.
   for (const key of E.placedBelowLevel(prof.mathLevel, MC)) {
     if (!state.facts[key]) {
-      state.facts[key] = { status: "placed", firstTry: false, lastLesson: 0, helps: 0, seen: 0, lastSeen: null };
+      state.facts[key] = E.newRecord("placed");
     }
   }
   state.mathLesson = null;
@@ -314,7 +315,7 @@ async function runMathCheck() {
       // What she missed is where she starts, so it is seeded as practice, not as new.
       // Running the check a second time never throws away a fact she has already earned.
       if (!r.correct && !state.facts[key]) {
-        state.facts[key] = { status: "practicing", firstTry: false, lastLesson: 0, helps: 0, seen: 1, lastSeen: today() };
+        state.facts[key] = E.newRecord("practicing", { seen: 1, lastSeen: today() });
       }
       // Written down as she answers, so stopping or closing the lid costs her nothing.
       await save({ facts: true }).catch(() => {});

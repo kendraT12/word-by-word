@@ -34,7 +34,10 @@ async function runLesson() {
 
   const plan = E.buildLesson({
     profile: prof, words: state.words, content: C, today: today(),
-    lessonNo: prof.lessons, seed: today() + ":" + prof.lessons,
+    // Seeded from the date, not the lesson count: if she closes the app and comes back,
+    // she gets the same three words rather than a fresh shuffle. Words she already
+    // answered today are on their cooldown, so they cannot come round again anyway.
+    lessonNo: prof.lessons, seed: today(),
   });
   const stepDef = C.STEPS[prof.step - 1];
   const startedAt = Date.now();
@@ -345,8 +348,8 @@ screen("collection", () => {
       p("center", "You read " + total + (total === 1 ? " word" : " words") + " straight off!"),
     ]),
     gettingThere.length ? card([
-      div("spread", [h(2, "Almost there"), el("span", { class: "muted small nums", text: String(gettingThere.length) })]),
-      p("tiny muted", "You can read these. Next you will read them without stopping to sound them out."),
+      div("spread", [h(2, "Still working on these"), el("span", { class: "muted small nums", text: String(gettingThere.length) })]),
+      p("tiny muted", "You will see these again next time, and we will go through them together."),
       div("chips", gettingThere.map((w) => el("span", { class: "chip", text: w }))),
     ]) : null,
     ...(groups.length ? groups.map(([name, list]) => card([
@@ -563,7 +566,7 @@ async function runPlacement(grownup) {
 function seedPlaced(word) {
   const prev = state.words[word];
   if (prev && (prev.status === "learned" || prev.status === "practicing")) return;
-  state.words[word] = { status: "placed", lvl: 0, due: null, helps: 0, seen: 0, lastSeen: null, slow: false };
+  state.words[word] = E.newRecord("placed");
 }
 
 /** A word she read whole waits its turn; one she sounded out goes straight into Fast Words. */
@@ -572,7 +575,7 @@ function seedFromCheck(word, how) {
   if (how === "slow") {
     const prev = state.words[word];
     if (prev && prev.status === "learned") return;
-    state.words[word] = { status: "practicing", lvl: 0, due: today(), helps: 0, seen: 1, lastSeen: today(), slow: true };
+    state.words[word] = E.newRecord("practicing", { seen: 1, lastSeen: today() });
     return;
   }
   seedPlaced(word);

@@ -851,3 +851,92 @@ test("placementStep: passing every step she was asked still caps at 10", () => {
 test("mathPlacementLevel: no sums answered starts her at level 1", () => {
   eq(E.mathPlacementLevel({}), 1);
 });
+
+// ---- The property the whole change exists to protect ----
+//
+// The fourteen-day test above walks one answering pattern. This one walks the patterns that
+// would have broken the OLD rule, and asserts the two things her mother actually asked for:
+// she is always offered something to do, and no lesson is ever the one she just had.
+
+test("thirty lessons, every answering pattern: never an empty lesson, never a repeat", () => {
+  const allOkR = { say: "ok", spell: "ok", mean: "ok", story: "ok" };
+  const slowR = { say: "slow", spell: "ok", mean: "ok", story: "ok" };
+  const missR = { say: "miss", spell: "ok", mean: "ok", story: "ok" };
+  const helpR = { say: "ok", spell: "help", mean: "ok", story: "ok" };
+
+  // Six weeks of the old saved shape, migrated: her real starting point.
+  const oldShape = {};
+  for (const e of RealContent.STEPS.flatMap((s) => s.words).slice(0, 42)) {
+    oldShape[e.w] = { status: "practicing", lvl: 0, due: "2026-11-30", slow: true, helps: 0, seen: 6, lastSeen: "2026-11-29" };
+  }
+
+  const patterns = [
+    ["reads everything whole", allOkR, null, "ok", 0, null],
+    ["sounds out, then reads it", slowR, allOkR, "ok", 0, null],
+    ["sounds out both goes", slowR, slowR, "ok", 0, null],
+    ["misses everything", missR, missR, "miss", 0, null],
+    ["needs help every time", helpR, helpR, "slow", 0, null],
+    ["loses every pop-up", allOkR, null, "miss", 0, null],
+    ["a week off every fifth lesson", slowR, allOkR, "ok", 5, null],
+    ["her migrated iPad data", slowR, allOkR, "ok", 0, E.migrateWords(oldShape)],
+    ["migrated, still sounding out", slowR, slowR, "slow", 0, E.migrateWords(oldShape)],
+  ];
+
+  for (const [label, first, retry, quick, gapEvery, startWords] of patterns) {
+    const prof = { step: 1, stepStartedDay: "2026-11-16", introduced: [], recentHelpFree: [], lessons: 0 };
+    const words = startWords ? JSON.parse(JSON.stringify(startWords)) : {};
+    let dayIndex = 0;
+    let previous = null;
+    for (let i = 0; i < 30; i++) {
+      if (gapEvery && i && i % gapEvery === 0) dayIndex += 9;
+      const day = E.addDays("2026-11-16", dayIndex++);
+      prof.lessons += 1;
+      const plan = E.buildLesson({ profile: prof, words, content: RealContent, today: day, lessonNo: prof.lessons, seed: day });
+      const teach = plan.carried.concat(plan.newWords, plan.placed, plan.sight, plan.everyday);
+      ok(teach.length > 0, label + ": lesson " + (i + 1) + " had nothing to teach");
+      const signature = teach.concat(plan.popups).join(" ");
+      ok(signature !== previous, label + ": lesson " + (i + 1) + " was identical to the one before it");
+      previous = signature;
+      for (const w of teach) {
+        words[w] = E.applyRoutine(words[w], first, day, prof.lessons);
+        if (retry) words[w] = E.applyRetry(words[w], retry, day, prof.lessons, ["say", "spell"]);
+      }
+      for (const w of plan.popups) words[w] = E.applyQuick(words[w], quick, day, prof.lessons);
+      if (E.canAdvance(prof.step, words, RealContent, 0)) { prof.step += 1; prof.stepStartedDay = day; }
+    }
+    // A child who finishes her words must be moving through the steps, not sitting on one.
+    if (retry === allOkR || first === allOkR) ok(prof.step > 1, label + ": finished her words but never left step 1");
+  }
+});
+
+// ---- One shape for a word or fact record, written in one place ----
+test("newRecord: the first-day checks write the same six fields as the lesson does", () => {
+  eq(E.newRecord("placed"), { status: "placed", firstTry: false, lastLesson: 0, helps: 0, seen: 0, lastSeen: null });
+  eq(E.newRecord("practicing", { seen: 1, lastSeen: "2026-11-30" }),
+     { status: "practicing", firstTry: false, lastLesson: 0, helps: 0, seen: 1, lastSeen: "2026-11-30" });
+  // Nothing from the old review ladder may come back in.
+  const r = E.newRecord("practicing");
+  eq(r.lvl, undefined); eq(r.due, undefined); eq(r.slow, undefined);
+  eq(Object.keys(r).sort(), ["firstTry", "helps", "lastLesson", "lastSeen", "seen", "status"]);
+});
+test("newRecord: a placed word answered in the quick round is never credited as known cold", () => {
+  // placed means "assumed from the first-day check, never actually asked under time".
+  eq(E.applyQuick(E.newRecord("placed"), "ok", "2026-11-30", 9).firstTry, false);
+});
+
+// ---- A check stopped in the middle of a step must not place her above it ----
+// Four words are asked per step. If she answered only one of them and missed it, that is
+// one miss, which is fewer than the two a step needs to count as failed — so the step
+// would "pass" and she would start ABOVE the word she just missed. The checks drop a
+// part-answered step, which places her on the step she was in the middle of.
+test("placementStep: a part-answered step is not evidence she passed it", () => {
+  // Steps 1 and 2 answered in full and passed; step 3 abandoned after one miss.
+  const full = [true, true, true, true];
+  eq(E.placementStep({ 1: full, 2: full }, 14), 3, "dropping the partial step starts her on it");
+  // And if the partial step were kept, a single miss would have read as a pass:
+  eq(E.placementStep({ 1: full, 2: full, 3: [false] }, 14), 3,
+    "even kept, one miss must not place her past step 3");
+});
+test("placementStep: a step with two misses is where she starts, however many were asked", () => {
+  eq(E.placementStep({ 1: [true, true, true, true], 2: [false, false] }, 14), 2);
+});

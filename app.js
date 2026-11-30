@@ -327,7 +327,7 @@ screen("parent", () => {
 
     card([
       h(2, "Reading them whole"),
-      p("tiny muted", "The number that matters. A word only counts as learned once she says it without sounding it out first."),
+      p("tiny muted", "The first number is the one that matters: words she read whole straight away, knowing them cold. The second is words she got, but only on a second go."),
       div("spread", [el("span", { text: "Knew it cold, first go" }), el("span", { class: "muted small nums", text: String(fluency.instant) })]),
       bar(fluency.instant + fluency.secondGo ? fluency.instant / (fluency.instant + fluency.secondGo) : 0),
       div("spread", [el("span", { text: "Got it on a second go" }), el("span", { class: "muted small nums", text: String(fluency.secondGo) })]),
@@ -393,7 +393,7 @@ screen("parent", () => {
 
     card([
       h(2, "Maths facts"),
-      p("tiny muted", "The same rule as her reading: a fact counts only once she just knows it, not when she can work it out."),
+      p("tiny muted", "Read the same way as her reading: the first number is facts she just knows, the second is ones she got on a second go."),
       Object.keys(state.facts).length ? null : p("muted", "She has not started her maths yet."),
       Object.keys(state.facts).length ? div("spread", [el("span", { text: "Knows it cold, first go" }), el("span", { class: "muted small nums", text: String(mathFluency.instant) })]) : null,
       Object.keys(state.facts).length ? bar(mathFluency.instant + mathFluency.secondGo ? mathFluency.instant / (mathFluency.instant + mathFluency.secondGo) : 0) : null,
