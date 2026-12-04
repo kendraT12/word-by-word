@@ -11,6 +11,7 @@ import { FACT_MS, factMs } from "./math.js";
 import "./word.js";
 import "./lesson.js";
 import "./math-lesson.js";
+import "./check.js";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -32,6 +33,7 @@ screen("home", () => {
   const readToday = readDays.includes(today());
   const mathToday = mathDays.includes(today());
   const needCheck = !prof.mathCheckDone;
+  const checkToday = !!(state.days[today()] || {}).checkAnswered;
   const runLine = (n) => (n > 0 ? " \u00b7 " + n + (n === 1 ? " day in a row" : " days in a row") : "");
 
   mount([
@@ -52,6 +54,11 @@ screen("home", () => {
         : knownFacts + (knownFacts === 1 ? " fact" : " facts") + " you just know" + runLine(mathRun)),
       btn(needCheck ? "Start my sums" : mathToday ? "Do some more maths" : "Start today's maths",
         () => show(needCheck ? "mathCheckIntro" : "mathLesson"), "primary big"),
+    ]),
+    card([
+      div("spread", [h(2, "The Big Check"), el("span", { class: "small muted", text: checkToday ? "Done today" : "" })]),
+      p("small muted nums", "Getting ready for your test"),
+      btn(checkToday ? "Do some more" : "Start the Big Check", () => show("checkIntro"), "primary big"),
     ]),
     el("div", { class: "row", style: "justify-content:center" }, [btn("Grown-ups", () => show("parentGate"), "quiet")]),
   ]);

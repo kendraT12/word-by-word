@@ -1,5 +1,5 @@
 // Keeps the app working with no internet, so a lesson never depends on wifi.
-const CACHE = "word-by-word-20261130-175503";
+const CACHE = "word-by-word-20261204-012637";
 const FILES = [
   "./",
   "./index.html",
@@ -16,6 +16,9 @@ const FILES = [
   "./math.js",
   "./math-lesson.js",
   "./math-content.js",
+  "./check.js",
+  "./check-engine.js",
+  "./check-content.js",
   "./assets/icon-180.png",
   "./assets/icon-192.png",
   "./assets/icon-512.png"
