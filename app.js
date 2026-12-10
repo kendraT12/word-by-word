@@ -309,6 +309,8 @@ screen("parent", () => {
   const factTip = E.factTip(state.facts);
   const fade = E.fadeNote(state.days);
   const mathRecent = Object.keys(state.days).sort().filter((d) => state.days[d].mathMinutes).slice(-14);
+  const checkLog = (prof.check && prof.check.log) || [];
+  const checkAnswered = checkLog.reduce((n, r) => n + ((r.answers || []).length), 0);
   const prettyFact = MC.prettyFact;
 
   mount([
@@ -331,6 +333,14 @@ screen("parent", () => {
       tip ? p("", tip) : p("muted", "Nothing is tripping her up right now."),
       stuck ? div("note", [p("small", "She has practiced on " + days.length + " days and is still on this step. It may be worth asking her teacher about a reading check.")]) : null,
     ]) : null,
+
+    card([
+      h(2, "Big Check practice"),
+      p("small muted", checkLog.length
+        ? checkLog.length + (checkLog.length === 1 ? " go" : " goes") + " saved, " + checkAnswered + " questions. Every one is kept: what she picked, and the right answer."
+        : "Nothing saved yet. Every go she does is kept here, so you can go over it with her."),
+      btn("Go over her practice", () => show("checkReview"), checkLog.length ? "primary" : "quiet"),
+    ]),
 
     card([
       h(2, "Reading them whole"),

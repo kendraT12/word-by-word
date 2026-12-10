@@ -149,3 +149,178 @@ test("the mock run never repeats a question", () => {
   eq(run.length, 8);
   eq(new Set(ids(run)).size, 8);
 });
+
+// ---- keeping her runs, so a grown-up can go over them later ----
+
+const qItem = (id, domain, ask, answer, extra = {}) =>
+  ({ id, domain, ask, answer, choices: [answer, "x", "y", "z"], ...extra });
+const REC = (no, day, mock = false) => C.newRunRecord({ no, day, mock });
+/** A finished record, built the way check.js builds one. */
+const runOf = (no, day, pairs, mock = false) =>
+  pairs.reduce((r, [it, picked]) => C.noteAnswer(r, it, picked), REC(no, day, mock));
+
+test("a new run record knows which run it is, the day, and whether it was the mock", () => {
+  eq(C.newRunRecord({ no: 3, day: "2026-12-09", mock: true }),
+    { no: 3, day: "2026-12-09", mock: true, answers: [] });
+});
+test("a new run record defaults to not the mock", () => {
+  eq(C.newRunRecord({ no: 1, day: "2026-12-09" }).mock, false);
+});
+test("noteAnswer keeps the question, her answer, and the right one", () => {
+  const r = C.noteAnswer(REC(1, "2026-12-09"), qItem("numbers:a", "numbers", "Which is more?", "42"), "17");
+  eq(r.answers.length, 1);
+  eq(r.answers[0], { id: "numbers:a", domain: "numbers", ask: "Which is more?", answer: "42",
+    picked: "17", right: false, choices: ["42", "x", "y", "z"] });
+});
+test("noteAnswer marks a right answer right", () => {
+  const r = C.noteAnswer(REC(1, "d"), qItem("numbers:a", "numbers", "?", "42"), "42");
+  eq(r.answers[0].right, true);
+});
+test("noteAnswer keeps the passage title, so a grown-up knows which story it was", () => {
+  const it = qItem("story:a", "story", "Who lost it?", "Sam", { passage: { title: "The Lost Cap", text: "..." } });
+  eq(C.noteAnswer(REC(1, "d"), it, "Sam").answers[0].title, "The Lost Cap");
+});
+test("noteAnswer stores no title when there is no passage", () => {
+  const r = C.noteAnswer(REC(1, "d"), qItem("numbers:a", "numbers", "?", "42"), "42");
+  eq("title" in r.answers[0], false);
+});
+test("noteAnswer leaves the record it was given alone", () => {
+  const first = REC(1, "d");
+  C.noteAnswer(first, qItem("numbers:a", "numbers", "?", "42"), "42");
+  eq(first.answers.length, 0);
+});
+test("noteAnswer compares as text, so a number answer still counts", () => {
+  const r = C.noteAnswer(REC(1, "d"), qItem("numbers:a", "numbers", "?", 42), 42);
+  eq(r.answers[0].right, true);
+  eq(r.answers[0].picked, "42");
+});
+
+test("saveRunRecord adds a run to an empty log", () => {
+  const log = C.saveRunRecord([], runOf(1, "2026-12-09", [[qItem("a", "numbers", "?", "1"), "1"]]));
+  eq(log.length, 1); eq(log[0].no, 1);
+});
+test("saveRunRecord copes with a log that is not there yet", () => {
+  eq(C.saveRunRecord(undefined, REC(1, "d")).length, 1);
+});
+test("saveRunRecord replaces the same run instead of adding it twice", () => {
+  const it = qItem("a", "numbers", "?", "1");
+  let log = C.saveRunRecord([], C.noteAnswer(REC(4, "d"), it, "1"));
+  log = C.saveRunRecord(log, runOf(4, "d", [[it, "1"], [qItem("b", "numbers", "?", "2"), "9"]]));
+  eq(log.length, 1);
+  eq(log[0].answers.length, 2);
+});
+test("saveRunRecord keeps the newest runs and drops the oldest", () => {
+  let log = [];
+  for (let n = 1; n <= 30; n++) log = C.saveRunRecord(log, REC(n, "d"), 24);
+  eq(log.length, 24);
+  eq(log[0].no, 7);
+  eq(log[log.length - 1].no, 30);
+});
+test("saveRunRecord keeps runs in order even if one arrives late", () => {
+  let log = C.saveRunRecord([], REC(5, "d"));
+  log = C.saveRunRecord(log, REC(2, "d"));
+  eq(log.map((r) => r.no), [2, 5]);
+});
+test("a run she stopped early keeps only what she answered", () => {
+  const r = runOf(1, "d", [[qItem("a", "numbers", "?", "1"), "1"], [qItem("b", "numbers", "?", "2"), "2"]]);
+  eq(C.saveRunRecord([], r)[0].answers.length, 2);
+});
+
+test("reviewOf on no runs at all", () => {
+  eq(C.reviewOf([]), { runs: 0, answered: 0, right: 0, byDomain: {}, weakest: [] });
+});
+test("reviewOf copes with a log that is not there yet", () => {
+  eq(C.reviewOf(undefined).runs, 0);
+});
+test("reviewOf counts every run and every answer", () => {
+  const log = [
+    runOf(1, "d1", [[qItem("a", "numbers", "?", "1"), "1"], [qItem("b", "numbers", "?", "2"), "9"]]),
+    runOf(2, "d2", [[qItem("c", "letters", "?", "v"), "v"]]),
+  ];
+  const r = C.reviewOf(log);
+  eq(r.runs, 2); eq(r.answered, 3); eq(r.right, 2);
+});
+test("reviewOf splits the score by area", () => {
+  const log = [runOf(1, "d", [
+    [qItem("a", "numbers", "?", "1"), "1"],
+    [qItem("b", "numbers", "?", "2"), "9"],
+    [qItem("c", "letters", "?", "v"), "v"],
+  ])];
+  eq(C.reviewOf(log).byDomain, { numbers: { right: 1, total: 2 }, letters: { right: 1, total: 1 } });
+});
+test("reviewOf puts the area she is worst at first", () => {
+  const log = [runOf(1, "d", [
+    [qItem("a", "letters", "?", "v"), "v"],
+    [qItem("b", "letters", "?", "z"), "z"],
+    [qItem("c", "numbers", "?", "1"), "9"],
+    [qItem("d", "numbers", "?", "2"), "9"],
+    [qItem("e", "sounds", "?", "s"), "s"],
+    [qItem("f", "sounds", "?", "t"), "9"],
+  ])];
+  eq(C.reviewOf(log).weakest, ["numbers", "sounds", "letters"]);
+});
+
+test("missedItems lists only the ones she got wrong", () => {
+  const log = [runOf(1, "d", [
+    [qItem("a", "numbers", "Which is more?", "42"), "17"],
+    [qItem("b", "numbers", "Which is less?", "9"), "9"],
+  ])];
+  const missed = C.missedItems(log);
+  eq(missed.length, 1);
+  eq(missed[0].ask, "Which is more?");
+  eq(missed[0].answer, "42");
+  eq(missed[0].picked, "17");
+});
+test("missedItems counts a question she got wrong more than once", () => {
+  const it = qItem("a", "numbers", "Which is more?", "42");
+  const log = [runOf(1, "d1", [[it, "17"]]), runOf(2, "d2", [[it, "9"]])];
+  const missed = C.missedItems(log);
+  eq(missed.length, 1);
+  eq(missed[0].times, 2);
+  eq(missed[0].picked, "9", "shows what she picked the last time");
+  eq(missed[0].day, "d2");
+});
+test("missedItems puts the most-missed question first", () => {
+  const a = qItem("a", "numbers", "A?", "1"), b = qItem("b", "numbers", "B?", "2");
+  const log = [runOf(1, "d1", [[a, "9"], [b, "9"]]), runOf(2, "d2", [[b, "9"]])];
+  eq(C.missedItems(log).map((m) => m.id), ["b", "a"]);
+});
+test("missedItems forgets one she has since got right", () => {
+  const it = qItem("a", "numbers", "A?", "1");
+  const log = [runOf(1, "d1", [[it, "9"]]), runOf(2, "d2", [[it, "1"]])];
+  eq(C.missedItems(log), []);
+});
+test("missedItems returns at most what it is asked for", () => {
+  const log = [runOf(1, "d", Array.from({ length: 12 }, (_, i) => [qItem("q" + i, "numbers", "?", "1"), "9"]))];
+  eq(C.missedItems(log, 5).length, 5);
+});
+
+// Grammar questions all read "Which one is a doing word, a verb?", so the question text
+// alone does not say which one she met. Without the choices a grown-up cannot tell three
+// different questions apart, and "she picked pen, the answer is grow" reads as if those
+// were the only two options.
+test("noteAnswer keeps the four choices she was shown", () => {
+  const it = { id: "grammar:a", domain: "grammar", ask: "Which one is a doing word, a verb?",
+    answer: "grow", choices: ["grow", "pen", "sister", "nose"] };
+  eq(C.noteAnswer(REC(1, "d"), it, "pen").answers[0].choices, ["grow", "pen", "sister", "nose"]);
+});
+test("noteAnswer stores the choices as text", () => {
+  const it = { id: "numbers:a", domain: "numbers", ask: "?", answer: 42, choices: [42, 17, 9, 80] };
+  eq(C.noteAnswer(REC(1, "d"), it, 17).answers[0].choices, ["42", "17", "9", "80"]);
+});
+test("noteAnswer copes with a question that has no choices listed", () => {
+  const it = { id: "x:a", domain: "numbers", ask: "?", answer: "1" };
+  eq(C.noteAnswer(REC(1, "d"), it, "1").answers[0].choices, []);
+});
+test("missedItems carries the choices through, so the list shows the real question", () => {
+  const it = { id: "grammar:a", domain: "grammar", ask: "Which one is a doing word, a verb?",
+    answer: "grow", choices: ["grow", "pen", "sister", "nose"] };
+  eq(C.missedItems([runOf(1, "d", [[it, "pen"]])])[0].choices, ["grow", "pen", "sister", "nose"]);
+});
+test("two grammar questions that read the same stay separate in missedItems", () => {
+  const a = { id: "grammar:a", domain: "grammar", ask: "Which one is a doing word, a verb?", answer: "grow", choices: ["grow", "pen"] };
+  const b = { id: "grammar:b", domain: "grammar", ask: "Which one is a doing word, a verb?", answer: "climb", choices: ["climb", "leg"] };
+  const missed = C.missedItems([runOf(1, "d", [[a, "pen"], [b, "leg"]])]);
+  eq(missed.length, 2);
+  eq(missed.map((m) => m.answer).sort(), ["climb", "grow"]);
+});
